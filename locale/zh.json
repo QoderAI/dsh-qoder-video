@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Qoder 云端视频工坊",
+    "description": "基于 Qoder Cloud Agents 为 DeepSeek Harness 提供端云协同动态视频创作空间：支持 HappyWan-Prime 45s 全模态参考与 Wan 3.0 并发 VideoGen、HyperFrames + FFmpeg 合成、四轨逐帧精修工作台与 HTTP 206 流媒体即点即播。"
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "name": "@qoder-ai/dsh-qoder-video",
+  "description": "DeepSeek Harness dynamic video studio plugin powered by Qoder Cloud Agents — VideoGen (HappyWan-Prime 45s omni-reference & Wan 3.0), ShotCraft camera recipes, HyperFrames + FFmpeg synthesis, 4-track frame workbench, and HTTP 206 Range streaming",
+  "homepage": "https://github.com/QoderAI/dsh-qoder-video#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QoderAI/dsh-qoder-video.git"
+  },
+  "bugs": {
+    "url": "https://github.com/QoderAI/dsh-qoder-video/issues"
+  },
+  "version": "0.1.0",
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "icon.svg",
+    "locale/*.json",
+    "lib/index.js",
+    "lib/types/**/*.d.ts",
+    "/client.js",
+    "cordis.patch.yml",
+    "app.html",
+    "vendor/video-shotcraft.zip",
+    "assets/*"
+  ],
+  "license": "MIT",
+  "author": "Qoder",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "qoder",
+    "cloud-agents",
+    "video",
+    "happywan",
+    "hyperframes"
+  ],
+  "icon": "./icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.2.0-0 <0.4.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/bundle.mts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --experimental-transform-types --test tests/*.spec.ts",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.0-0 <5",
+    "@deepseek-ai/dsh-commands": ">=0.2.0-0 <0.4.0",
+    "@deepseek-ai/dsh-credentials": ">=0.2.0-0 <0.4.0",
+    "@deepseek-ai/dsh-launch-environment": ">=0.2.0-0 <0.4.0",
+    "@deepseek-ai/dsh-settings": ">=0.2.0-0 <0.4.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-0 <0.4.0",
+    "@deepseek-ai/schemastery": ">=3.18.0-0 <4"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.0.5-alpha.2",
+    "@deepseek-ai/dsh-commands": "0.2.1-alpha.4",
+    "@deepseek-ai/dsh-credentials": "0.2.1-alpha.4",
+    "@deepseek-ai/dsh-launch-environment": "0.2.1-alpha.4",
+    "@deepseek-ai/dsh-settings": "0.2.1-alpha.4",
+    "@deepseek-ai/dsh-tools": "0.2.1-alpha.4",
+    "@deepseek-ai/schemastery": "3.18.5-alpha.2",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0"
+  },
+  "overrides": {
+    "zod": "^4.6.7",
+    "fast-uri": "^4.2.4"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
