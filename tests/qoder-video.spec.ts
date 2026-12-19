@@ -338,8 +338,8 @@ describe('dsh-qoder-video offline Demo Mode', () => {
     assert.equal(created.demo, true)
 
     let latest: any = created
-    for (let i = 0; i < 16 && latest.status === 'running'; i++) {
-      await new Promise(r => setTimeout(r, 4))
+    for (let i = 0; i < 40 && latest.status === 'running'; i++) {
+      await new Promise(r => setTimeout(r, 5))
       latest = await harness.execTool('video_status', { session_id: created.sessionId })
     }
     assert.equal(latest.status, 'done')
@@ -636,29 +636,34 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
     harness.workingDirectory.bySession.set(fakeSession, sessionWorkspace)
     const fakeCallerAgent = { session: fakeSession }
 
-    // Schedule cloud completion 70ms after session creation so `wait: true` catches it in 2-3 polls
+    // Schedule cloud completion only AFTER the initial user brief (`POST /sessions/{id}/events`,
+    // `rec.postedBodies.length > 0`) has landed, avoiding a CI race between `POST /sessions` and `POST /sessions/{id}/events`.
     const beforeIds = new Set(gateway.sessions.keys())
     const completer = setInterval(() => {
       for (const sid of gateway.sessions.keys()) {
-        if (!beforeIds.has(sid) && gateway.sessions.get(sid)?.status === 'running') {
+        const rec = gateway.sessions.get(sid)
+        if (!beforeIds.has(sid) && rec?.status === 'running' && rec.postedBodies.length > 0) {
           clearInterval(completer)
           gateway.completeSessionWithDeliverables(sid)
         }
       }
-    }, 35)
+    }, 20)
 
-    const waitedResult = await harness.execTool(
-      'video_create',
-      {
-        prompt: '0-6s: Focal zoom on [Image 1] UI screenshot followed by [Image 2] brand lockup.',
-        assets: ['./brand/logo.png'],
-        wait: true,
-        output_dir: './exports',
-      },
-      fakeCallerAgent,
-    )
-
-    clearInterval(completer)
+    let waitedResult: any
+    try {
+      waitedResult = await harness.execTool(
+        'video_create',
+        {
+          prompt: '0-6s: Focal zoom on [Image 1] UI screenshot followed by [Image 2] brand lockup.',
+          assets: ['./brand/logo.png'],
+          wait: true,
+          output_dir: './exports',
+        },
+        fakeCallerAgent,
+      )
+    } finally {
+      clearInterval(completer)
+    }
     assert.equal(waitedResult.status, 'done')
     assert.ok(waitedResult.latestVideoPath?.startsWith(join(sessionWorkspace, 'exports')))
     assert.ok(existsSync(waitedResult.latestVideoPath!), 'wait:true should auto-download MP4 to session-relative ./exports')

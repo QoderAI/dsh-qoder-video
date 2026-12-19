@@ -50,17 +50,17 @@
    npm pack
    ```
 
-   生成 `qoder-ai-dsh-qoder-video-0.1.0.tgz`（零外部运行时 npm 依赖，离线或内网环境均可直接安装）。建议将其放到固定目录（如 `~/dsh-plugins/`）：
+   生成 `qoder-ai-dsh-qoder-video-0.1.1.tgz`（零外部运行时 npm 依赖，离线或内网环境均可直接安装）。建议将其放到固定目录（如 `~/dsh-plugins/`）：
 
    ```bash
    mkdir -p ~/dsh-plugins
-   cp qoder-ai-dsh-qoder-video-0.1.0.tgz ~/dsh-plugins/
+   cp qoder-ai-dsh-qoder-video-0.1.1.tgz ~/dsh-plugins/
    ```
 
-2. **安装到 `dsh` 的 `web` profile**（路径需为绝对路径）：
+2. **安装到 `dsh` 的 `web` profile**（路径需为绝对路径，若已发版至 npm 也可直接 `dsh plugin --profile web add @qoder-ai/dsh-qoder-video`）：
 
    ```bash
-   dsh plugin --profile web add ~/dsh-plugins/qoder-ai-dsh-qoder-video-0.1.0.tgz
+   dsh plugin --profile web add ~/dsh-plugins/qoder-ai-dsh-qoder-video-0.1.1.tgz
    ```
 
    macOS / Windows 客户端用户也可在侧边栏「插件」→「安装插件」中填入该 `.tgz` 的绝对路径。
