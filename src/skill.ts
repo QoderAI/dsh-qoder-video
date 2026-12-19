@@ -15,14 +15,15 @@ export const VIDEO_SKILL_CONTENT = `# Generate & Edit Dynamic Videos in DeepSeek
 
 You have direct access to Qoder Cloud Agents' dynamic video studio right inside this DeepSeek Harness conversation via \`video_create\`, \`video_status\`, \`video_revise\`, \`video_download\`, \`video_list\`, and \`video_cancel\`.
 
-The cloud director agent (\`qoder-video-agent:v10\`) runs in a dedicated cloud sandbox with **\`VideoGen\` (default \`HappyWan-Prime\` \`video_happywan_prime\`, default resolution \`720P\`, supporting \`2–45s\` single-call duration, native stereo lip-sync dialogue/foley/music, \`text_to_video\`, \`first_frame_to_video\`, and \`reference_to_video\` omni-reference with up to 50 images, 10 videos, and 10 audio clips plus video editing/extension)**, \`ImageGen\`, built-in **\`builtin:video-shotcraft\`**, and **HyperFrames + GSAP + FFmpeg**.
+The cloud director agent (\`qoder-video-agent:v11\`) runs in a dedicated cloud sandbox with **\`VideoGen\` (default \`HappyWan-Prime\` \`video_happywan_prime\`, default resolution \`720P\`, default duration \`15s\`, 4-shot concurrent parallel batch window with auto-\`429\` backoff, supporting \`2–45s\` single-call duration, native stereo lip-sync dialogue/foley/music, \`text_to_video\`, \`first_frame_to_video\` lossless product small-text alignment, and \`reference_to_video\` omni-reference with up to 50 images, 10 videos, and 10 audio clips plus video editing/extension)**, \`ImageGen\`, built-in **\`builtin:video-shotcraft\`**, and **HyperFrames + GSAP + FFmpeg**.
 
 ## Main-Session Workflow
 
 1. **Draft a Concrete Dynamic Storyboard Brief** (use sensible creative defaults instead of asking clarifying questions):
+   - **Default 15s & Parallel Short Shots (\`3s–8s\`)**: When the user does NOT specify a duration (and is not editing an existing video), default total video duration to **15 seconds** (typically **3 parallel 5s shots**). Split multi-shot promos into **3–8 distinct shots (\`3s–8s\` each)** with clear shot-scale contrast (**Macro Close-Up ↔ Medium Steadicam Tracking ↔ Wide Reveal**) so the cloud director dispatches \`VideoGen\` calls concurrently in one parallel batch; reserve single-call \`12–45s\` time-coded beats only for explicit uncut one-take narratives (\`一镜到底\`).
+   - **Fixed Product Packaging Small-Text Stability**: When product photos with small label typography are attached, instruct the brief to preserve original lossless product pixels via \`first_frame_to_video\` across parallel \`3s–6s\` segments with steady camera motion (gentle push-in / subtle parallax / light sweep, avoiding 360° deformation).
    - Follow the **HappyWan Golden Prompt Formula** (concise physical production-brief prose; avoid empty buzzwords like \`"epic, stunning, masterpiece"\`):
      > \`[Shot Scale & Single Clear Camera Trajectory] + [Subject & Immutable Material/Wardrobe/Facial Traits or [Image N]] + [Core Action & Time-Coded Beats] + [Scene & Physical Lighting Behavior] + [Lens Focal Length & Texture] + Sound: [Quoted Spoken Dialogue "..." + Concrete Foley/Ambience + Music or "no music"]\`
-   - Ensure shot-scale contrast across cuts (**Macro Close-Up ↔ Medium Steadicam Tracking ↔ Wide Reveal**).
    - Wrap spoken dialogue in literal double quotes \`"..."\` and end with \`Sound:\` (append \`no music\` when mixing a separate unified BGM track).
 
 2. **Pass Local Workspace Files & Chat Attachments Seamlessly**:
@@ -33,6 +34,8 @@ The cloud director agent (\`qoder-video-agent:v10\`) runs in a dedicated cloud s
 3. **Choose Wait vs. Background Mode**:
    - **Default in Main Chat (\`wait: true\`)**: Unless the user explicitly asks to run in the background without waiting, pass \`wait: true\` to \`video_create\` (or \`video_revise\`). It cooperatively waits for cloud rendering inside a single tool call (avoiding repeated \`video_status\` polling loops), automatically downloads the delivered MP4 & cover PNG locally, and returns \`latestVideoPath\`.
    - **Background Mode (\`wait: false\`)**: If the user wants non-blocking submission, omit \`wait\` (or set \`wait: false\`) to get \`sessionId\` immediately; check later via \`video_status\` (optionally with \`wait_seconds: 30\`).
+
+   - **Recovering Failed or Cancelled Sessions**: To continue an interrupted, failed, or cancelled job on the same cloud project without starting over, call \`video_revise({ session_id, resume_only: true, wait: true })\` (omit \`interrupt\`).
 
 4. **Present the Final MP4 Card in Main Chat**:
    - Whenever \`latestVideoPath\` is returned (from \`video_create({ wait: true })\`, \`video_revise({ wait: true })\`, or \`video_download\`), call \`present\` (when available in the current preset) with \`files: [{ path: latestVideoPath, description: "Rendered MP4 video" }]\` so the user gets a 1-click native Deliverable Card right under your reply, and mention that the project is also available in the left-sidebar **「视频」 (\`Video\`)** Studio for HTTP 206 streaming & 4-track frame-by-frame editing.

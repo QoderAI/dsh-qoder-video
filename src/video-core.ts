@@ -1,12 +1,29 @@
 // @ts-nocheck
 /**
- * TypeScript declarations for `src/video-core.mjs`.
+ * Qoder Video Core Orchestration Engine for DeepSeek Harness (`dsh-qoder-video`).
+ *
+ * Synced with `qoder-video-plugin` v0.6.8 into an isolated, zero-dependency,
+ * multi-instance factory tailored for DeepSeek Harness:
+ *   - First-class DSH credential resolution (`ctx.credentials`, `~/.dsh/.env`,
+ *     plugin config, plus live Studio UI `~/.qoder-video/credentials.json`)
+ *   - VPC / custom enterprise endpoint routing (`VPC_ENDPOINT`) with fail-closed
+ *     gateway precedence and SHA-256 domain-slug state isolation
+ *   - Same-origin DSH `ctx.connection.fetch` HTTP 206 Partial Content Range
+ *     media streaming with automatic 401/403 presigned-URL refresh, scope-bound
+ *     HMAC verification, ETag `If-Range` resumable downloads, and non-clobbering saves
+ *   - Streaming binary asset staging up to 500 MiB without base64 overhead
+ *   - Cloud `qoder-video-hyperframes` Environment & `Qoder Video Director`
+ *     Agent (`qoder-video-agent:v11`: 4-shot parallel VideoGen batch window,
+ *     15s default duration, product packaging first-frame alignment, HappyWan-Prime & Wan 3.0)
+ *   - Turn-reconciled session recovery (`resume_only: true`), live `Steer` / `⚡ Interrupt`,
+ *     built-in `video-shotcraft` Skill sync & 4-Track Frame-by-Frame Workbench
  */
 
 export interface HostResolvedAuth {
   readonly token: string
   readonly kind: 'pat' | 'sa_key'
   readonly base_url?: string | undefined
+  readonly vpc_endpoint?: string | undefined
   readonly source?: string | undefined
   readonly priority?: 'config' | 'env' | undefined
 }
@@ -17,6 +34,7 @@ export interface VideoCoreOptions {
   readonly pluginRoot?: string | undefined
   readonly resolveHostAuth?: (() => Promise<HostResolvedAuth | null>) | undefined
   readonly configuredBaseURL?: (() => string | undefined) | undefined
+  readonly configuredVpcEndpoint?: (() => string | undefined) | undefined
   readonly configuredRegion?: (() => 'global' | 'cn' | 'auto' | undefined) | undefined
   readonly configuredEnv?: (() => 'prod' | 'test' | undefined) | undefined
   readonly defaultModel?: (() => string | undefined) | undefined
@@ -37,7 +55,7 @@ export interface VideoCoreOptions {
 export interface VideoArtifactView {
   readonly file_id: string
   readonly filename: string
-  readonly size?: number | undefined
+  readonly size?: number | null | undefined
   readonly kind: 'video' | 'image' | 'archive' | 'other'
   readonly media_url?: string | null | undefined
   readonly local_path?: string | null | undefined
@@ -59,9 +77,14 @@ export interface VideoJobView {
   readonly prompt?: string | undefined
   readonly status: 'running' | 'done' | 'failed' | 'cancelled' | 'archived' | string
   readonly failure_reason?: string | null | undefined
+  readonly active_activity?: Record<string, unknown> | null | undefined
   readonly demo?: boolean | undefined
   readonly created_at?: string | null | undefined
   readonly updated_at?: string | null | undefined
+  readonly cancel_requested_at?: string | null | undefined
+  readonly last_submit_at?: string | null | undefined
+  readonly cancel_pending?: boolean | undefined
+  readonly terminated?: boolean | undefined
   readonly revisions?: number | undefined
   readonly credits_used?: number | null | undefined
   readonly active_seconds?: number | null | undefined
@@ -70,7 +93,7 @@ export interface VideoJobView {
   readonly progress?: readonly string[] | undefined
   readonly last_message?: string | undefined
   readonly artifacts?: readonly VideoArtifactView[] | undefined
-  readonly downloads?: readonly { file_id?: string; filename: string; path: string; size?: number }[] | undefined
+  readonly downloads?: readonly { file_id?: string; filename: string; path: string; size?: number; saved_at?: number }[] | undefined
   readonly output_dir?: string | undefined
   readonly transcript?: readonly Record<string, unknown>[] | undefined
   readonly archived?: boolean | undefined
@@ -79,7 +102,9 @@ export interface VideoJobView {
 export interface VideoAuthStatus {
   readonly configured: boolean
   readonly demo: boolean
-  readonly region: 'global' | 'cn'
+  readonly region: 'global' | 'cn' | 'vpc'
+  readonly is_vpc?: boolean | undefined
+  readonly vpc_domain?: string | undefined
   readonly region_domain: string
   readonly region_label: string
   readonly env: 'prod' | 'test'
@@ -123,33 +148,35 @@ export interface VideoCoreInstance {
   normalizeModelId(raw?: string): string
 }
 
-
-/**
- * Qoder Video Core Orchestration Engine for DeepSeek Harness (`dsh-qoder-video`).
- *
- * Adapted from `qoder-video-plugin` v0.6.7 into an isolated, zero-dependency,
- * multi-instance factory tailored for DeepSeek Harness:
- *   - First-class DSH credential resolution (`ctx.credentials`, `~/.dsh/.env`,
- *     plugin config, plus live Studio UI `~/.qoder-video/credentials.json`)
- *   - Same-origin DSH `ctx.connection.fetch` HTTP 206 Partial Content Range
- *     media streaming + automatic background download caching
- *   - Streaming binary asset staging up to 500 MiB without base64 overhead
- *   - Cloud `qoder-video-hyperframes` Environment & `Qoder Video Director`
- *     Agent (`qoder-video-agent:v10`, HappyWan-Prime 45s omni-reference + Wan 3.0)
- *   - Built-in `video-shotcraft` Skill sync & 4-Track Frame-by-Frame Workbench
- */
 import {
-  readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync, readdirSync,
-  createReadStream, createWriteStream, renameSync, rmSync
+  readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, lstatSync, statSync, readdirSync,
+  createWriteStream, renameSync, rmSync
 } from "node:fs";
 import { execFile, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { homedir, tmpdir } from "node:os";
 import { join, basename, dirname, extname, resolve, sep, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  buildLocalRangeResponse,
+  buildNonCollidingPath,
+  createDownloadQueue,
+  downloadStatus,
+  isIgnorableStreamAbortError,
+  isStalledDownload,
+  loadOrCreateMediaSecret,
+  probeLocalFile,
+  proxyMediaFetch,
+  saveMedia
+} from "./media-transfer.ts";
+import {
+  detectVpcConfig,
+  isPublicSaasHost,
+  parseEndpointUrl,
+  profileStorageSlug,
+  vpcMetaFromUrl
+} from "./vpc-endpoint.ts";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -172,13 +199,15 @@ export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstan
   const DEFAULT_MODEL = getDefaultModel();
   const DEFAULT_VIDEO_GEN_MODEL = getDefaultVideoGenModel();
   const DEFAULT_RESOLUTION = getDefaultResolution();
+  const DEFAULT_DURATION_SECONDS = 15;
   const OWNER_KEY = "qoder_video_owner";
   const SOURCE_METADATA = Object.freeze({
     source: options.sourceName || "dsh-qoder-video",
     source_version: PLUGIN_VERSION
   });
-  const AGENT_KEY = "qoder-video-agent:v10";
+  const AGENT_KEY = "qoder-video-agent:v11";
   const ENV_KEY = "qoder-video-env:v3";
+  const MAX_PARALLEL_VIDEOGEN_WINDOW = 4;
   const BUILTIN_SHOTCRAFT_ID = "builtin:video-shotcraft";
   const MAX_SKILL_BYTES = 50 * 1024 * 1024;
   const MAX_SESSION_SKILLS = 20;
@@ -195,8 +224,8 @@ export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstan
   const MEDIA_PATH = options.mediaPath || "/api/qoder-video/media";
   const STAGE_PATH = options.stagePath || "/api/qoder-video/stage";
   const isDemoModeForced = () => Boolean(options.demoMode?.() ?? (process.env.QCA_DEMO === "1"));
+  const queueDownload = createDownloadQueue(2);
   const SDK_TOKEN_CACHE = null;
-  const SDK_GATEWAY_PINNED = "";
   let HOST_AUTH_CACHE = null;
 
   async function refreshHostAuthCache() {
@@ -426,17 +455,20 @@ function writePrivateJson(targetPath, value) {
   renameSync(tmpPath, targetPath);
 }
 
-function profileKeyFromBaseUrl(baseUrl, info = SDK_TOKEN_CACHE) {
+function profileKeyFromBaseUrl(baseUrl, info = effectiveHostInfo()) {
   const u = String(baseUrl || "").trim();
   if (!u) return activeEnvProfileKey(info);
+  const vpcMeta = vpcMetaFromUrl(u);
+  if (vpcMeta) return vpcMeta.profileKey;
   const reg = isCnUrl(u) ? "cn" : "global";
-  const env = /test-|qoder\.sh/iu.test(u) ? "test" : "prod";
+  const env = /\btest[-.]/iu.test(u) ? "test" : "prod";
   return `${reg}:${env}`;
 }
 
 function activeStorageProfileKey(explicitProfileKey = "") {
   if (explicitProfileKey) return explicitProfileKey;
-  if (SDK_GATEWAY_PINNED) return profileKeyFromBaseUrl(SDK_GATEWAY_PINNED);
+  const pinned = currentPinnedGateway();
+  if (pinned) return profileKeyFromBaseUrl(pinned);
   const auth = resolveAuth();
   if (auth?.base_url) return profileKeyFromBaseUrl(auth.base_url);
   return activeEnvProfileKey();
@@ -444,17 +476,48 @@ function activeStorageProfileKey(explicitProfileKey = "") {
 
 function stateFileForProfile(profileKey = "") {
   const pk = activeStorageProfileKey(profileKey);
-  const slug = String(pk || "global:prod").replace(/[^a-z0-9_-]/giu, "-");
+  const slug = profileStorageSlug(pk || "global:prod");
   return join(HOME_DIR, `state-${slug}.json`);
 }
 
+const DEMO_SCOPE = Object.freeze({
+  profile_key: "demo",
+  base_url: "demo",
+  account_scope: "demo",
+  workspace_biz: ""
+});
+
+function isEphemeralSdkTokenScope(accountScope) {
+  return typeof accountScope === "string" && accountScope.startsWith("sdk_tok:");
+}
+
+function hasConcreteAccountScope(accountScope) {
+  return Boolean(accountScope && accountScope !== "sdk:default");
+}
+
+function canRebindJobAfterCloudVerify(rawJob, auth, scope) {
+  if (!rawJob || !rawJob.session_id || !scope) return false;
+  if (strictJobMatchesScope(rawJob, scope)) return true;
+  if ((rawJob.workspace_biz || "") !== (scope.workspace_biz || "")) return false;
+  if (rawJob.profile_key && rawJob.profile_key !== scope.profile_key) return false;
+  if (rawJob.base_url && trimBase(rawJob.base_url) !== scope.base_url) return false;
+  if (!hasConcreteAccountScope(rawJob.account_scope)) return true;
+  if (auth?.kind === "sdk" && isEphemeralSdkTokenScope(rawJob.account_scope)) return true;
+  return false;
+}
+
 function authScopeMeta(auth) {
-  const baseUrl = trimBase(auth?.base_url || SDK_GATEWAY_PINNED || defaultBaseUrl());
+  const baseUrl = trimBase(auth?.base_url || currentPinnedGateway() || defaultBaseUrl());
   const profileKey = profileKeyFromBaseUrl(baseUrl);
   let accountScope = "";
   if (auth?.kind === "sdk") {
     const uid = String(auth?.user_id || SDK_TOKEN_CACHE?.userId || "").trim();
-    accountScope = uid ? `sdk:${uid}` : "sdk:default";
+    if (uid) {
+      accountScope = `sdk:${uid}`;
+    } else if (auth?.token || SDK_TOKEN_CACHE?.token) {
+      const tok = String(auth?.token || SDK_TOKEN_CACHE?.token);
+      accountScope = `sdk_tok:${createHash("sha256").update(tok).digest("hex").slice(0, 12)}`;
+    }
   } else if (auth?.token) {
     accountScope = `tok:${createHash("sha256").update(String(auth.token)).digest("hex").slice(0, 12)}`;
   }
@@ -467,9 +530,32 @@ function authScopeMeta(auth) {
   };
 }
 
+function strictJobMatchesScope(job, scope) {
+  if (!job || !job.session_id || !scope) return false;
+  if (!hasConcreteAccountScope(job.account_scope) || !hasConcreteAccountScope(scope.account_scope)) {
+    return false;
+  }
+  if (job.account_scope !== scope.account_scope) return false;
+  if ((job.workspace_biz || "") !== (scope.workspace_biz || "")) return false;
+  if (job.profile_key && job.profile_key !== scope.profile_key) return false;
+  if (job.base_url && trimBase(job.base_url) !== scope.base_url) return false;
+  return true;
+}
+
+function findScopedJob(id, scope) {
+  if (!id || !scope) return null;
+  const job = findJob(id, scope.profile_key);
+  return strictJobMatchesScope(job, scope) ? job : null;
+}
+
 function loadState(profileKey = "") {
-  const s = readJson(stateFileForProfile(profileKey)) || {};
+  const pk = activeStorageProfileKey(profileKey);
+  const s = readJson(stateFileForProfile(pk)) || {};
+  if (s.profile_key && s.profile_key !== pk) {
+    return { agents: {}, environments: {}, skills: {}, legacy_checked: {}, jobs: [] };
+  }
   return {
+    profile_key: pk,
     agents: s.agents || {},
     environments: s.environments || {},
     skills: s.skills || {},
@@ -502,8 +588,57 @@ function sanitizeJobForDisk(job) {
 }
 
 function saveState(state, profileKey = "") {
+  const pk = activeStorageProfileKey(profileKey);
+  state.profile_key = pk;
   state.jobs = (Array.isArray(state.jobs) ? state.jobs : []).slice(0, 100).map(sanitizeJobForDisk);
-  writePrivateJson(stateFileForProfile(profileKey), state);
+  writePrivateJson(stateFileForProfile(pk), state);
+}
+
+function downloadEntryKey(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  if (entry.file_id) return `id:${entry.file_id}`;
+  if (entry.filename) return `fn:${entry.filename}`;
+  return "";
+}
+
+function mergeJobDownloads(existingList, incomingList) {
+  const a = Array.isArray(existingList) ? existingList : [];
+  const b = Array.isArray(incomingList) ? incomingList : [];
+  if (!a.length) return [...b];
+  if (!b.length) return [...a];
+  const merged = new Map();
+  for (const item of a) {
+    const k = downloadEntryKey(item);
+    if (k) merged.set(k, item);
+  }
+  for (const item of b) {
+    const k = downloadEntryKey(item);
+    if (!k) continue;
+    const prev = merged.get(k);
+    if (!prev) {
+      merged.set(k, item);
+      continue;
+    }
+    const prevTs = Number(prev.saved_at) || 0;
+    const nextTs = Number(item.saved_at) || 0;
+    if (nextTs > prevTs || (nextTs === prevTs && Number(Boolean(item.path)) >= Number(Boolean(prev.path)))) {
+      merged.set(k, { ...prev, ...item });
+    }
+  }
+  return [...merged.values()];
+}
+
+function canMergePersistedJobDownloads(prev, next) {
+  if (!prev || !next || prev.session_id !== next.session_id) return false;
+  if (!prev.account_scope && !next.account_scope) return true;
+  if (strictJobMatchesScope(prev, next)) return true;
+  if ((prev.workspace_biz || "") !== (next.workspace_biz || "")) return false;
+  if (prev.profile_key && next.profile_key && prev.profile_key !== next.profile_key) return false;
+  if (prev.base_url && next.base_url && trimBase(prev.base_url) !== trimBase(next.base_url)) return false;
+  if (!hasConcreteAccountScope(prev.account_scope) || isEphemeralSdkTokenScope(prev.account_scope)) {
+    return hasConcreteAccountScope(next.account_scope) && String(next.account_scope).startsWith("sdk");
+  }
+  return false;
 }
 
 function upsertJob(job, profileKey = "") {
@@ -511,8 +646,28 @@ function upsertJob(job, profileKey = "") {
   const state = loadState(pk);
   const stamped = { ...job, profile_key: pk };
   const i = state.jobs.findIndex((j) => j.session_id === stamped.session_id);
-  if (i >= 0) state.jobs[i] = { ...state.jobs[i], ...stamped };
-  else state.jobs.unshift(stamped);
+  if (i >= 0) {
+    const prev = state.jobs[i];
+    const sameOwner = canMergePersistedJobDownloads(prev, stamped);
+    const downloads = sameOwner
+      ? mergeJobDownloads(prev.downloads, stamped.downloads)
+      : (Array.isArray(stamped.downloads) ? stamped.downloads : []);
+    const prevOutTs = sameOwner ? (Number(prev.output_dir_updated_at) || 0) : 0;
+    const nextOutTs = Number(stamped.output_dir_updated_at) || 0;
+    const outputDir = (sameOwner && prev.output_dir && prevOutTs > nextOutTs)
+      ? prev.output_dir
+      : (stamped.output_dir || (sameOwner ? prev.output_dir : undefined));
+    const outputDirUpdatedAt = Math.max(prevOutTs, nextOutTs);
+    state.jobs[i] = {
+      ...(sameOwner ? prev : {}),
+      ...stamped,
+      downloads,
+      ...(outputDir ? { output_dir: outputDir } : {}),
+      ...(outputDirUpdatedAt > 0 ? { output_dir_updated_at: outputDirUpdatedAt } : {})
+    };
+  } else {
+    state.jobs.unshift(stamped);
+  }
   saveState(state, pk);
   return state.jobs.find((j) => j.session_id === stamped.session_id);
 }
@@ -530,8 +685,29 @@ function removeJob(id, profileKey = "") {
 }
 
 /* ------------------------------------------------------------------ */
-/* 凭据与区域网关路由（DSH Credentials / ~/.dsh/.env / Studio 面板）     */
+/* 凭据与区域/VPC 网关路由（DSH Credentials / ~/.dsh/.env / Studio 面板） */
 /* ------------------------------------------------------------------ */
+
+function effectiveHostInfo() {
+  return null;
+}
+
+function currentPinnedGateway() {
+  return "";
+}
+
+function getExplicitVpcRaw() {
+  return String(
+    options.configuredVpcEndpoint?.() ||
+    HOST_AUTH_CACHE?.vpc_endpoint ||
+    process.env.VPC_ENDPOINT ||
+    ""
+  ).trim();
+}
+
+function activeVpcConfig() {
+  return detectVpcConfig(getExplicitVpcRaw(), process.env);
+}
 
 function isTestEnv() {
   const cfgEnv = String(options.configuredEnv?.() || process.env.QODER_ENV || "").trim().toLowerCase();
@@ -541,6 +717,8 @@ function isTestEnv() {
 }
 
 function isCnUrl(url = "") {
+  const parsed = parseEndpointUrl(url);
+  if (parsed && !isPublicSaasHost(parsed.hostname)) return false;
   return /qoder\.(?:com\.)?cn\b/iu.test(String(url || ""));
 }
 
@@ -548,6 +726,8 @@ function detectHostRegion() {
   const explicitRegion = String(options.configuredRegion?.() || process.env.QODER_REGION || "").trim().toLowerCase();
   if (explicitRegion === "cn" || explicitRegion === "china") return "cn";
   if (explicitRegion === "global" || explicitRegion === "intl" || explicitRegion === "us") return "global";
+  const vpcHost = activeVpcConfig()?.hostname || "";
+  if (vpcHost.endsWith(".cn")) return "cn";
   const cfgUrl = String(options.configuredBaseURL?.() || HOST_AUTH_CACHE?.base_url || process.env.QCA_BASE_URL || process.env.QODER_API_URL || "");
   if (cfgUrl && isCnUrl(cfgUrl)) return "cn";
   return "global";
@@ -555,6 +735,7 @@ function detectHostRegion() {
 
 function hasHostRegionSignal() {
   return Boolean(
+    activeVpcConfig() ||
     String(options.configuredRegion?.() || "").trim() ||
     String(options.configuredBaseURL?.() || "").trim() ||
     String(process.env.QODER_REGION || "").trim() ||
@@ -563,6 +744,13 @@ function hasHostRegionSignal() {
 }
 
 function activeEnvProfileKey() {
+  const explicitBase = String(options.configuredBaseURL?.() || "").trim();
+  if (explicitBase) {
+    const explicitVpc = vpcMetaFromUrl(explicitBase);
+    if (explicitVpc) return explicitVpc.profileKey;
+  }
+  const vpc = activeVpcConfig();
+  if (vpc) return vpc.profileKey;
   return `${detectHostRegion()}:${isTestEnv() ? "test" : "prod"}`;
 }
 
@@ -571,6 +759,8 @@ function defaultBaseUrl() {
   if (explicit) {
     return explicit.replace(/\/+$/u, "");
   }
+  const vpc = activeVpcConfig();
+  if (vpc) return vpc.primaryBaseUrl;
   const cn = detectHostRegion() === "cn";
   return cn ? CN_BASE_URL : DEFAULT_BASE_URL;
 }
@@ -581,8 +771,25 @@ function trimBase(url) {
     .replace(/\/+$/u, "");
 }
 
+function resolveEffectiveBaseUrl(candidateUrl) {
+  const explicitCfg = String(options.configuredBaseURL?.() || "").trim();
+  if (explicitCfg) return trimBase(explicitCfg);
+  const vpc = activeVpcConfig();
+  if (vpc) {
+    const cand = String(candidateUrl || "").trim();
+    if (!cand) return vpc.primaryBaseUrl;
+    const parsed = parseEndpointUrl(cand);
+    // Fail-closed VPC precedence: never let a public SaaS env URL override an active VPC_ENDPOINT.
+    if (!parsed || isPublicSaasHost(parsed.hostname)) return vpc.primaryBaseUrl;
+    return trimBase(cand);
+  }
+  return trimBase(candidateUrl || defaultBaseUrl());
+}
+
 function openapiFor(baseUrl) {
   const u = String(baseUrl || "");
+  const vpcMeta = vpcMetaFromUrl(u);
+  if (vpcMeta) return vpcMeta.openapiUrl;
   try {
     const parsed = new URL(u);
     return parsed.origin;
@@ -593,6 +800,12 @@ function openapiFor(baseUrl) {
 
 function matchesActiveEnv(baseUrl) {
   const u = String(baseUrl || "");
+  const vpc = activeVpcConfig();
+  if (vpc) {
+    const candVpc = vpcMetaFromUrl(u);
+    return Boolean(candVpc && candVpc.profileKey === vpc.profileKey);
+  }
+  if (vpcMetaFromUrl(u)) return false;
   const isTestUrl = /\btest[-.]/iu.test(u);
   if (isTestEnv() !== isTestUrl) return false;
   if (hasHostRegionSignal()) {
@@ -618,7 +831,7 @@ function resolveAuth() {
     return {
       token: HOST_AUTH_CACHE.token,
       kind: HOST_AUTH_CACHE.kind === "sa_key" ? "sa_key" : "pat",
-      base_url: trimBase(HOST_AUTH_CACHE.base_url || defaultBaseUrl()),
+      base_url: resolveEffectiveBaseUrl(HOST_AUTH_CACHE.base_url),
       source: HOST_AUTH_CACHE.source || "dsh-config"
     };
   }
@@ -644,13 +857,13 @@ function resolveAuth() {
     return {
       token: HOST_AUTH_CACHE.token,
       kind: HOST_AUTH_CACHE.kind === "sa_key" ? "sa_key" : "pat",
-      base_url: trimBase(HOST_AUTH_CACHE.base_url || defaultBaseUrl()),
+      base_url: resolveEffectiveBaseUrl(HOST_AUTH_CACHE.base_url),
       source: HOST_AUTH_CACHE.source || "dsh-env"
     };
   }
 
   // 4. Process environment variables
-  const envBase = trimBase(process.env.QCA_BASE_URL || process.env.QODER_API_URL || defaultBaseUrl());
+  const envBase = resolveEffectiveBaseUrl(process.env.QCA_BASE_URL || process.env.QODER_API_URL || "");
   const envSa = (process.env.QCA_SA_KEY || process.env.QODER_SA_KEY || "").trim();
   const envPat = (process.env.QODER_PAT || process.env.QCA_TOKEN || process.env.CLOUD_AGENTS_PAT || "").trim();
   if (envSa) return { token: envSa, kind: "sa_key", base_url: envBase, source: "env" };
@@ -691,8 +904,13 @@ async function bearerFor(auth) {
 /* HTTP 客户端                                                         */
 /* ------------------------------------------------------------------ */
 
-async function fetchJson(url, { method = "GET", token, body, headers: extra = {}, timeout = 30000 } = {}) {
+async function fetchJson(url, { method = "GET", token, body, headers: extra = {}, timeout = 30000, signal } = {}) {
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(signal?.reason || new Error("Aborted"));
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason || new Error("Aborted"));
+    else signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const isForm = typeof FormData !== "undefined" && body instanceof FormData;
@@ -723,12 +941,23 @@ async function fetchJson(url, { method = "GET", token, body, headers: extra = {}
     }
     return data;
   } catch (error) {
+    if (signal?.aborted) {
+      const abortErr = new Error("Request aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
     if (error instanceof AppError) throw error;
     if (error?.name === "AbortError") throw new AppError("video/timeout", "Qoder Cloud Agents 请求超时");
     throw new AppError("video/network", error instanceof Error ? error.message.slice(0, 200) : "网络错误");
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", onExternalAbort);
   }
+}
+
+async function ensureHostEnvHydrated() {
+  await refreshHostAuthCache();
+  return null;
 }
 
 async function resolvedAuth() {
@@ -736,6 +965,14 @@ async function resolvedAuth() {
   const auth = resolveAuth();
   if (!auth) throw new AppError("video/no-credential", "尚未配置 Qoder Cloud 凭据：请在 ~/.dsh/.env 中设置 QODER_PAT=pt-...（或 QODER_SA_KEY=sk-...），或在 Video 工作台右上角连接面板填入令牌");
   return auth;
+}
+
+async function resolveLocalAuthScopes() {
+  await refreshHostAuthCache();
+  const auth = resolveAuth();
+  if (!auth) throw new AppError("video/no-credential", "尚未配置 Qoder Cloud 凭据");
+  const scope = authScopeMeta(auth);
+  return hasConcreteAccountScope(scope.account_scope) ? [scope] : [];
 }
 
 async function api(path, options = {}) {
@@ -801,104 +1038,438 @@ function safeName(name) {
   return String(name).replace(/[\\/:*?"<>|\u0000-\u001f]/gu, "_").slice(0, 160) || "video.mp4";
 }
 
+// Retire legacy shared media-secret file that was previously embedded in stage_url_prefix.
+try { rmSync(join(HOME_DIR, "media-secret"), { force: true }); } catch { /* ignore */ }
+const MEDIA_HMAC_SECRET = loadOrCreateMediaSecret(join(HOME_DIR, "media-hmac-secret"));
+const STAGE_UPLOAD_TOKEN = randomBytes(16).toString("hex");
+let MEDIA_ORIGIN = "";
+let MEDIA_SERVER_PROMISE = null;
 const PRESIGNED_CACHE = new Map();
-/** key: `${sessionId}:${fileId}` -> { status, path, filename, downloaded_bytes, total_bytes, error, promise } */
+const PRESIGN_EPOCH = new Map();
+/** key: `${sessionId}:${fileId}` -> { file_id, status, path, filename, downloaded_bytes, total_bytes, error, started_at, last_progress_at, abort, promise } */
 const ACTIVE_DOWNLOADS = new Map();
 
-async function getPresignedUrl(fileId) {
-  const hit = PRESIGNED_CACHE.get(fileId);
-  if (hit && hit.exp > Date.now()) return hit.url;
-  const meta = await api(`/files/${encodeURIComponent(fileId)}/content`);
-  if (!meta?.url) throw new AppError("video/download", `拿不到文件下载地址：${fileId}`);
-  PRESIGNED_CACHE.set(fileId, { url: meta.url, exp: Date.now() + 4 * 60_000 });
-  return meta.url;
+function buildMediaAuthToken(scope, sessionId, fileId) {
+  if (!scope || !sessionId || !fileId) return "";
+  if (scope.account_scope !== "demo" && !hasConcreteAccountScope(scope.account_scope)) return "";
+  return createHmac("sha256", MEDIA_HMAC_SECRET)
+    .update(`${scope.profile_key || ""}|${trimBase(scope.base_url || "")}|${scope.account_scope}|${scope.workspace_biz || ""}|${sessionId}|${fileId}`)
+    .digest("hex")
+    .slice(0, 32);
 }
 
-function defaultJobDir(sessionId, customDir) {
+function verifyStageUploadToken(provided) {
+  if (typeof provided !== "string" || !/^[a-f0-9]{32}$/u.test(provided)) return false;
+  return timingSafeEqual(Buffer.from(provided, "utf8"), Buffer.from(STAGE_UPLOAD_TOKEN, "utf8"));
+}
+
+function verifyMediaAuthToken(provided, expected) {
+  if (typeof provided !== "string" || typeof expected !== "string") return false;
+  if (!/^[a-f0-9]{32}$/u.test(provided) || !/^[a-f0-9]{32}$/u.test(expected)) return false;
+  return timingSafeEqual(Buffer.from(provided, "utf8"), Buffer.from(expected, "utf8"));
+}
+
+function scopeForJob(job) {
+  if (job?.demo || !resolveAuth()) return DEMO_SCOPE;
+  if (hasConcreteAccountScope(job?.account_scope)) {
+    return {
+      profile_key: job.profile_key || activeStorageProfileKey(),
+      base_url: trimBase(job.base_url || defaultBaseUrl()),
+      account_scope: job.account_scope,
+      workspace_biz: job.workspace_biz || ""
+    };
+  }
+  return authScopeMeta(resolveAuth());
+}
+
+function presignCacheKey(fileId, scope = null) {
+  const acct = scope?.account_scope || "default";
+  const biz = scope?.workspace_biz || "";
+  return `${acct}|${biz}|${fileId}`;
+}
+
+function bumpPresignEpoch(cacheKey) {
+  const next = (PRESIGN_EPOCH.get(cacheKey) || 0) + 1;
+  PRESIGN_EPOCH.set(cacheKey, next);
+  return next;
+}
+
+async function getPresignedUrl(fileId, refresh = false, { signal, scope = null } = {}) {
+  if (signal?.aborted) {
+    const abortErr = new Error("Download cancelled");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+  const cacheKey = presignCacheKey(fileId, scope);
+  if (refresh) {
+    bumpPresignEpoch(cacheKey);
+    PRESIGNED_CACHE.delete(cacheKey);
+  }
+  const hit = PRESIGNED_CACHE.get(cacheKey);
+  if (hit && hit.exp > Date.now()) return hit.url;
+
+  const epochAtStart = PRESIGN_EPOCH.get(cacheKey) || 0;
+  const onAbort = () => bumpPresignEpoch(cacheKey);
+  if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    const meta = await api(`/files/${encodeURIComponent(fileId)}/content`, { signal });
+    if (!meta?.url) throw new AppError("video/download", `拿不到文件下载地址：${fileId}`);
+    if (!signal?.aborted && (PRESIGN_EPOCH.get(cacheKey) || 0) === epochAtStart) {
+      PRESIGNED_CACHE.set(cacheKey, { url: meta.url, exp: Date.now() + 4 * 60_000 });
+    }
+    return meta.url;
+  } finally {
+    if (signal) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function defaultJobDir(sessionId, customDir, job = null) {
   if (customDir) return isAbsolute(customDir) ? customDir : resolve(customDir);
-  const job = findJob(sessionId);
   return job?.output_dir || join(DEFAULT_OUT_DIR, sessionId);
 }
 
-function findLocalFile(sessionId, fileId, filename) {
-  const job = findJob(sessionId);
-  const byMeta = (job?.downloads || []).find((d) => (fileId && d.file_id === fileId) || d.filename === filename);
-  if (byMeta?.path && existsSync(byMeta.path) && statSync(byMeta.path).size > 0) return byMeta.path;
-  const candidate = join(defaultJobDir(sessionId), safeName(filename));
-  if (existsSync(candidate) && statSync(candidate).size > 0) return candidate;
-  return "";
+function inspectJobLocalArtifact(job, fileId, filename) {
+  if (!job?.session_id) return { localPath: "", size: 0, accessError: null };
+  const activeKey = fileId ? `${job.session_id}:${fileId}` : "";
+  const activeDl = activeKey ? ACTIVE_DOWNLOADS.get(activeKey) : null;
+  const byMeta = (job.downloads || []).find((d) => (fileId ? d.file_id === fileId : (!d.file_id && d.filename === filename)));
+  const expected = (job.artifacts || []).find((a) => a.file_id === fileId)?.size || byMeta?.size || 0;
+  if (byMeta) {
+    if (!byMeta.path) return { localPath: "", size: 0, accessError: null };
+    const probe = probeLocalFile(byMeta.path, expected);
+    if (probe.status === "complete") {
+      return { localPath: byMeta.path, size: probe.size, accessError: null };
+    }
+    if (probe.status === "inaccessible") {
+      return {
+        localPath: "",
+        size: 0,
+        accessError: `本地已保存文件无读取权限（${probe.error}），已自动切换云端访问`
+      };
+    }
+    return { localPath: "", size: 0, accessError: null };
+  }
+  if (activeDl && (activeDl.status === "downloading" || activeDl.status === "error")) {
+    return { localPath: "", size: 0, accessError: null };
+  }
+  const dedicatedSessionDir = resolve(join(DEFAULT_OUT_DIR, job.session_id));
+  const currentJobDir = resolve(defaultJobDir(job.session_id, undefined, job));
+  if (currentJobDir !== dedicatedSessionDir) {
+    return { localPath: "", size: 0, accessError: null };
+  }
+  const safeFn = safeName(filename || fileId);
+  const candidate = join(dedicatedSessionDir, safeFn);
+  const claimedByOther = (job.downloads || []).some(
+    (d) => d.file_id && fileId && d.file_id !== fileId && d.path && resolve(d.path) === resolve(candidate)
+  );
+  const sameNameCount = (job.artifacts || []).filter((a) => safeName(a.filename || a.file_id) === safeFn).length;
+  if (!claimedByOther && sameNameCount <= 1) {
+    const probe = probeLocalFile(candidate, expected);
+    if (probe.status === "complete") {
+      return { localPath: candidate, size: probe.size, accessError: null };
+    }
+    if (probe.status === "inaccessible") {
+      return {
+        localPath: "",
+        size: 0,
+        accessError: `本地目录无读取权限（${probe.error}），已自动切换云端访问`
+      };
+    }
+  }
+  return { localPath: "", size: 0, accessError: null };
 }
 
-function recordSavedDownload(sessionId, entry, baseDir) {
-  const job = findJob(sessionId) || { session_id: sessionId, title: sessionId, artifacts: [], downloads: [] };
-  const list = Array.isArray(job.downloads) ? [...job.downloads] : [];
-  const idx = list.findIndex((d) => (entry.file_id && d.file_id === entry.file_id) || d.filename === entry.filename);
-  if (idx >= 0) list[idx] = { ...list[idx], ...entry };
-  else list.push(entry);
-  upsertJob({ ...job, downloads: list, output_dir: baseDir || job.output_dir || defaultJobDir(sessionId) });
+function findLocalFile(sessionId, fileId, filename, scopedJob = null) {
+  if (!scopedJob) return "";
+  return inspectJobLocalArtifact(scopedJob, fileId, filename).localPath;
 }
 
-function startArtifactDownload(sessionId, artifact, customDir) {
-  const fileId = artifact.file_id;
-  const filename = artifact.filename || fileId;
-  const key = `${sessionId}:${fileId}`;
-  const baseDir = defaultJobDir(sessionId, customDir);
-  const target = join(baseDir, safeName(filename));
+function recordSavedDownload(sessionId, entry, { scope = null, baseDir = "", updateOutputDir = false } = {}) {
+  const profileKey = scope?.profile_key || "";
+  const existing = (scope ? findScopedJob(sessionId, scope) : findJob(sessionId, profileKey)) || {
+    session_id: sessionId,
+    title: sessionId,
+    artifacts: [],
+    downloads: [],
+    ...(scope || {})
+  };
+  const nowTs = Date.now();
+  const stampedEntry = { ...entry, saved_at: Number(entry?.saved_at) || nowTs };
+  const list = Array.isArray(existing.downloads) ? [...existing.downloads] : [];
+  const idx = list.findIndex((d) => (
+    stampedEntry.file_id
+      ? d.file_id === stampedEntry.file_id
+      : (!d.file_id && d.filename === stampedEntry.filename)
+  ));
+  if (idx >= 0) list[idx] = { ...list[idx], ...stampedEntry };
+  else list.push(stampedEntry);
+  const nextOutputDir = (updateOutputDir && baseDir)
+    ? baseDir
+    : (existing.output_dir || join(DEFAULT_OUT_DIR, sessionId));
+  const nextOutputDirTs = (updateOutputDir && baseDir)
+    ? nowTs
+    : (Number(existing.output_dir_updated_at) || 0);
+  upsertJob({
+    ...existing,
+    ...(scope || {}),
+    downloads: list,
+    output_dir: nextOutputDir,
+    ...(nextOutputDirTs > 0 ? { output_dir_updated_at: nextOutputDirTs } : {})
+  }, profileKey);
+}
 
-  if (existsSync(target) && statSync(target).size > 0) {
-    const size = statSync(target).size;
-    recordSavedDownload(sessionId, { file_id: fileId, filename, path: target, size }, baseDir);
-    const doneState = { status: "done", path: target, filename, downloaded_bytes: size, total_bytes: size, error: null };
-    ACTIVE_DOWNLOADS.set(key, { ...doneState, promise: Promise.resolve(doneState) });
-    return ACTIVE_DOWNLOADS.get(key);
+function recordFailedDownloadIfUnowned(sessionId, { file_id, filename }, { scope = null } = {}) {
+  if (!file_id) return;
+  const profileKey = scope?.profile_key || "";
+  const existing = scope ? findScopedJob(sessionId, scope) : findJob(sessionId, profileKey);
+  if (!existing) return;
+  const hasSavedPath = (existing.downloads || []).some((d) => d.file_id === file_id && d.path);
+  if (hasSavedPath) return;
+  recordSavedDownload(
+    sessionId,
+    { file_id, filename, path: "", size: 0 },
+    { scope, updateOutputDir: false }
+  );
+}
+
+function planArtifactDownloads(sessionId, job, targets, baseDir, { forceRetry = false, customDirSpecified = false } = {}) {
+  const absBase = resolve(baseDir);
+  const absDefaultSessionDir = resolve(join(DEFAULT_OUT_DIR, sessionId));
+  const reservedPaths = new Set();
+  for (const [k, dl] of ACTIVE_DOWNLOADS.entries()) {
+    if (dl?.status === "downloading" && !isStalledDownload(dl) && dl.path) {
+      const activeFileId = k.startsWith(`${sessionId}:`) ? k.slice(sessionId.length + 1) : "";
+      if (!targets.some((t) => t.file_id === activeFileId)) {
+        reservedPaths.add(resolve(dl.path));
+      }
+    }
   }
 
-  const running = ACTIVE_DOWNLOADS.get(key);
-  if (running && running.status === "downloading") return running;
+  const plans = [];
+  for (const artifact of targets) {
+    const fileId = artifact.file_id;
+    const filename = artifact.filename || fileId;
+    const safeFn = safeName(filename);
+    const key = `${sessionId}:${fileId}`;
+    const running = ACTIVE_DOWNLOADS.get(key);
+    if (running?.status === "downloading" && !forceRetry && !isStalledDownload(running)) {
+      if (resolve(dirname(running.path)) !== absBase) {
+        throw new AppError("video/download", "该文件正在下载到其他目录");
+      }
+      reservedPaths.add(resolve(running.path));
+      plans.push({ kind: "reuse_running", artifact, key, running });
+      continue;
+    }
 
+    const ownedByOther = new Set(
+      (job?.downloads || [])
+        .filter((d) => d.file_id && d.file_id !== fileId && d.path)
+        .map((d) => resolve(d.path))
+    );
+    const existingRecord = (job?.downloads || []).find(
+      (d) => d.file_id === fileId && d.path && resolve(dirname(d.path)) === absBase
+    );
+    const preferred = existingRecord?.path || join(baseDir, safeFn);
+    const absPreferred = resolve(preferred);
+    const ownedByThisFileId = Boolean(existingRecord && resolve(existingRecord.path) === absPreferred);
+    const sameNameCount = (job?.artifacts || []).filter((a) => safeName(a.filename || a.file_id) === safeFn).length;
+    const inDedicatedDefaultDir = !customDirSpecified && absBase === absDefaultSessionDir && sameNameCount <= 1;
+
+    let diskExists = false;
+    let statAccessErr = null;
+    try {
+      diskExists = Boolean(lstatSync(preferred, { throwIfNoEntry: false }));
+    } catch (err) {
+      statAccessErr = err;
+    }
+
+    if (statAccessErr) {
+      plans.push({
+        kind: "fail_immediately",
+        artifact,
+        key,
+        target: preferred,
+        error: String(statAccessErr?.message || statAccessErr?.code || "Permission denied")
+      });
+      continue;
+    }
+
+    const probe = diskExists ? probeLocalFile(preferred, artifact.size) : { status: "missing", size: 0, error: null };
+    if (diskExists && probe.status === "inaccessible") {
+      plans.push({
+        kind: "fail_immediately",
+        artifact,
+        key,
+        target: preferred,
+        error: `本地目标文件无访问权限（${probe.error}）`
+      });
+      continue;
+    }
+
+    const freeForThis = !reservedPaths.has(absPreferred) && !ownedByOther.has(absPreferred);
+    if (!forceRetry && freeForThis && probe.status === "complete" && (ownedByThisFileId || inDedicatedDefaultDir)) {
+      reservedPaths.add(absPreferred);
+      plans.push({ kind: "reuse_complete", artifact, key, target: preferred, size: probe.size });
+      continue;
+    }
+
+    let chosenTarget = preferred;
+    if (diskExists || !freeForThis) {
+      const basePreferred = join(baseDir, safeFn);
+      let allocated = "";
+      for (let idx = 1; idx <= 64; idx += 1) {
+        const cand = buildNonCollidingPath(basePreferred, fileId, idx);
+        const absCand = resolve(cand);
+        if (reservedPaths.has(absCand) || ownedByOther.has(absCand)) continue;
+        let candExists = false;
+        try {
+          candExists = Boolean(lstatSync(cand, { throwIfNoEntry: false }));
+        } catch (err) {
+          allocated = "";
+          statAccessErr = err;
+          break;
+        }
+        if (!candExists) {
+          allocated = cand;
+          break;
+        }
+      }
+      if (statAccessErr) {
+        plans.push({
+          kind: "fail_immediately",
+          artifact,
+          key,
+          target: preferred,
+          error: String(statAccessErr?.message || statAccessErr?.code || "Permission denied")
+        });
+        continue;
+      }
+      chosenTarget = allocated || buildNonCollidingPath(basePreferred, `${fileId}_${Date.now().toString(36)}`, 1);
+    }
+
+    reservedPaths.add(resolve(chosenTarget));
+    plans.push({
+      kind: "download",
+      artifact,
+      key,
+      target: chosenTarget,
+      allowOverwrite: false,
+      forceRetry: Boolean(forceRetry),
+      runningToAbort: running
+    });
+  }
+
+  return plans;
+}
+
+function executePlannedArtifactDownload(sessionId, plan, baseDir, { scope = null, updateOutputDir = false } = {}) {
+  const { artifact, key } = plan;
+  const fileId = artifact.file_id;
+  const filename = artifact.filename || fileId;
+
+  if (plan.kind === "reuse_running") {
+    return plan.running;
+  }
+
+  if (plan.kind === "reuse_complete") {
+    recordSavedDownload(
+      sessionId,
+      { file_id: fileId, filename, path: plan.target, size: plan.size },
+      { scope, baseDir, updateOutputDir }
+    );
+    const doneState = {
+      file_id: fileId,
+      status: "done",
+      path: plan.target,
+      filename,
+      downloaded_bytes: plan.size,
+      total_bytes: plan.size,
+      error: null
+    };
+    const wrapped = { ...doneState, promise: Promise.resolve(doneState) };
+    ACTIVE_DOWNLOADS.set(key, wrapped);
+    return wrapped;
+  }
+
+  if (plan.kind === "fail_immediately") {
+    recordFailedDownloadIfUnowned(sessionId, { file_id: fileId, filename }, { scope });
+    const errState = {
+      file_id: fileId,
+      status: "error",
+      path: plan.target,
+      filename,
+      downloaded_bytes: 0,
+      total_bytes: Number(artifact.size) || 0,
+      error: plan.error,
+      promise: null
+    };
+    errState.promise = Promise.resolve(errState);
+    ACTIVE_DOWNLOADS.set(key, errState);
+    return errState;
+  }
+
+  if (plan.runningToAbort?.status === "downloading") {
+    plan.runningToAbort.abort?.();
+  }
+  if (plan.forceRetry) {
+    const ck = presignCacheKey(fileId, scope);
+    bumpPresignEpoch(ck);
+    PRESIGNED_CACHE.delete(ck);
+  }
+
+  const abortController = new AbortController();
   const entry = {
+    file_id: fileId,
     status: "downloading",
-    path: target,
+    path: plan.target,
     filename,
     downloaded_bytes: 0,
     total_bytes: Number(artifact.size) || 0,
     error: null,
+    // Keep 0 while waiting in queueDownload so queue wait time never counts toward stall detection.
+    started_at: 0,
+    last_progress_at: 0,
+    abort: () => abortController.abort(),
     promise: null
   };
 
-  entry.promise = (async () => {
-    const tmp = `${target}.part.${process.pid}.${Date.now()}`;
-    try {
-      mkdirSync(baseDir, { recursive: true });
-      const url = await getPresignedUrl(fileId);
-      const res = await fetch(url);
-      if (!res.ok || !res.body) throw new AppError("video/download", `下载失败（HTTP ${res.status}）：${filename}`);
-      const total = Number(res.headers.get("content-length")) || entry.total_bytes || 0;
-      if (total) entry.total_bytes = total;
+  // Pre-register BEFORE queueDownload so synchronous failures (e.g. mkdirSync EACCES) still settle entry cleanly.
+  ACTIVE_DOWNLOADS.set(key, entry);
 
-      const out = createWriteStream(tmp);
-      const src = Readable.fromWeb(res.body);
-      src.on("data", (chunk) => {
-        entry.downloaded_bytes += chunk.length;
-      });
-      await pipeline(src, out);
-      renameSync(tmp, target);
-      const finalSize = statSync(target).size;
+  entry.promise = queueDownload(async () => {
+    try {
+      if (abortController.signal.aborted) throw new Error("Download cancelled");
+      const slotAcquiredAt = Date.now();
+      entry.started_at = slotAcquiredAt;
+      entry.last_progress_at = slotAcquiredAt;
+      mkdirSync(baseDir, { recursive: true });
+      const finalSize = await saveMedia(
+        entry,
+        (refresh, sig) => getPresignedUrl(fileId, refresh, { signal: sig, scope }),
+        {
+          signal: abortController.signal,
+          allowOverwrite: Boolean(plan.allowOverwrite),
+          conflictTag: fileId
+        }
+      );
       entry.status = "done";
       entry.downloaded_bytes = finalSize;
       entry.total_bytes = finalSize;
-      recordSavedDownload(sessionId, { file_id: fileId, filename, path: target, size: finalSize }, baseDir);
+      recordSavedDownload(
+        sessionId,
+        { file_id: fileId, filename, path: entry.path, size: finalSize },
+        { scope, baseDir, updateOutputDir }
+      );
       return entry;
     } catch (err) {
-      try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
       entry.status = "error";
-      entry.error = err instanceof Error ? err.message : String(err);
+      entry.error = err instanceof Error ? err.message : "Download failed";
+      recordFailedDownloadIfUnowned(sessionId, { file_id: fileId, filename }, { scope });
       throw err;
     }
-  })();
-  // 防止后台自动缓存无人 await 时触发 unhandledRejection
+  });
+  // Background transfers can finish after the caller returns.
   entry.promise.catch(() => {});
-  ACTIVE_DOWNLOADS.set(key, entry);
   return entry;
 }
 
@@ -932,7 +1503,7 @@ function ensureMediaServer() {
   return Promise.resolve("");
 }
 
-function mediaUrlFor(sessionId, artifact) {
+function mediaUrlFor(sessionId, artifact, scope = null) {
   if (!artifact?.file_id) return null;
   const fname = safeName(artifact.filename || artifact.file_id);
   const q = new URLSearchParams({
@@ -940,53 +1511,9 @@ function mediaUrlFor(sessionId, artifact) {
     file: String(artifact.file_id),
     name: fname
   });
+  const token = buildMediaAuthToken(scope || scopeForJob(null), sessionId, artifact.file_id);
+  if (token) q.set("token", token);
   return `${MEDIA_PATH}?${q.toString()}`;
-}
-
-function buildLocalRangeResponse(req, filePath, filename) {
-  const stat = statSync(filePath);
-  const total = stat.size;
-  const type = mimeFor(filename);
-  const range = req.headers.get("range");
-
-  if (range) {
-    const m = /^bytes=(\d*)-(\d*)$/u.exec(String(range).trim());
-    if (!m) {
-      return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${total}` } });
-    }
-    let start = m[1] ? Number(m[1]) : 0;
-    let end = m[2] ? Number(m[2]) : total - 1;
-    if (!m[1] && m[2]) {
-      start = Math.max(0, total - Number(m[2]));
-      end = total - 1;
-    }
-    if (start >= total || start > end) {
-      return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${total}` } });
-    }
-    end = Math.min(end, total - 1);
-    const headers = {
-      "Content-Type": type,
-      "Accept-Ranges": "bytes",
-      "Content-Range": `bytes ${start}-${end}/${total}`,
-      "Content-Length": String(end - start + 1),
-      "Cache-Control": "private, max-age=3600"
-    };
-    if (req.method === "HEAD") return new Response(null, { status: 206, headers });
-    const stream = createReadStream(filePath, { start, end });
-    req.signal?.addEventListener?.("abort", () => stream.destroy(), { once: true });
-    return new Response(Readable.toWeb(stream), { status: 206, headers });
-  }
-
-  const headers = {
-    "Content-Type": type,
-    "Accept-Ranges": "bytes",
-    "Content-Length": String(total),
-    "Cache-Control": "private, max-age=3600"
-  };
-  if (req.method === "HEAD") return new Response(null, { status: 200, headers });
-  const stream = createReadStream(filePath);
-  req.signal?.addEventListener?.("abort", () => stream.destroy(), { once: true });
-  return new Response(Readable.toWeb(stream), { status: 200, headers });
 }
 
 async function serveStageFetch(req) {
@@ -1038,11 +1565,18 @@ async function serveMediaFetch(req) {
     const sessionId = (urlObj.searchParams.get("session") || "").trim();
     const fileId = (urlObj.searchParams.get("file") || "").trim();
     const filename = safeName(urlObj.searchParams.get("name") || fileId || "video.mp4");
+    const providedToken = (urlObj.searchParams.get("token") || "").trim();
     if (!sessionId || !fileId) {
       return new Response("Missing session or file parameter", { status: 400, headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
 
     if (fileId.startsWith("file_demo_")) {
+      if (providedToken) {
+        const expectedDemo = buildMediaAuthToken(DEMO_SCOPE, sessionId, fileId);
+        if (!verifyMediaAuthToken(providedToken, expectedDemo)) {
+          return new Response("Forbidden", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+        }
+      }
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
         <defs>
           <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111b2e"/></linearGradient>
@@ -1068,39 +1602,32 @@ async function serveMediaFetch(req) {
       });
     }
 
-    const local = findLocalFile(sessionId, fileId, filename);
-    if (local) return buildLocalRangeResponse(req, local, filename);
-
-    // Trigger background disk cache while immediately proxying Range stream from Qoder Cloud
-    startArtifactDownload(sessionId, { file_id: fileId, filename });
-    const signedUrl = await getPresignedUrl(fileId);
-    const rangeHeader = req.headers.get("range");
-    const upstream = await fetch(signedUrl, {
-      method: req.method === "HEAD" ? "HEAD" : "GET",
-      headers: rangeHeader ? { Range: rangeHeader } : {},
-      signal: req.signal
-    });
-    if (!upstream.ok && upstream.status !== 206) {
-      return new Response(`Upstream HTTP ${upstream.status}`, {
-        status: upstream.status || 502,
-        headers: { "Content-Type": "text/plain; charset=utf-8" }
-      });
+    let liveAuth;
+    try {
+      liveAuth = await resolvedAuth();
+    } catch {
+      return new Response("Cloud gateway unavailable", { status: 502, headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
-    const headers = {
-      "Content-Type": mimeFor(filename),
-      "Accept-Ranges": upstream.headers.get("accept-ranges") || "bytes"
-    };
-    const cr = upstream.headers.get("content-range");
-    const cl = upstream.headers.get("content-length");
-    if (cr) headers["Content-Range"] = cr;
-    if (cl) headers["Content-Length"] = cl;
-    return new Response(req.method === "HEAD" ? null : upstream.body, {
-      status: upstream.status,
-      headers
-    });
+    const liveScope = authScopeMeta(liveAuth);
+    if (providedToken && !verifyMediaAuthToken(providedToken, buildMediaAuthToken(liveScope, sessionId, fileId))) {
+      return new Response("Forbidden", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
+
+    const localScopedJob = findScopedJob(sessionId, liveScope);
+    const local = findLocalFile(sessionId, fileId, filename, localScopedJob);
+    if (local) return buildLocalRangeResponse(req, local, mimeFor(filename));
+
+    // Stream only the requested byte range without implicitly kicking off a full-file background download,
+    // and auto-refresh expired presigned URLs on HTTP 401/403.
+    return await proxyMediaFetch(
+      req,
+      (refresh, sig) => getPresignedUrl(fileId, refresh, { signal: sig, scope: liveScope }),
+      mimeFor(filename)
+    );
   } catch (err) {
-    return new Response(err instanceof Error ? err.message : "Media proxy error", {
-      status: 500,
+    if (isIgnorableStreamAbortError(err)) return new Response(null, { status: 499 });
+    return new Response("Media proxy error", {
+      status: 502,
       headers: { "Content-Type": "text/plain; charset=utf-8" }
     });
   }
@@ -1280,9 +1807,9 @@ const SYSTEM_PROMPT = [
   "  *HappyWan Golden Prompt Formula (Always set `prompt_extend: false` when writing a structured prompt)*:",
   "  Use concise, physically grounded production-brief prose (NEVER stuff empty buzzwords like `\"stunning, epic, masterpiece\"` or cram 3+ frantic actions into a 5s shot):",
   "  `[Shot Scale & Single Clear Camera Trajectory] + [Subject & Immutable Material/Wardrobe/Facial Traits or [Image N]] + [Core Action & Temporal Beats] + [Scene, Spatial Depth & Physical Light Behavior] + [Lens Focal Length & Texture] + Sound: [Quoted Spoken Dialogue \"...\" + Concrete Foley/Ambience + Music or \"no music\"]`",
-  "  - **Long Shots & Multi-Beat Narratives (`10–45s` on HappyWan)**: Either fire 2–5 parallel `4s–10s` `VideoGen` calls with contrasting shot scales for crisp FFmpeg editorial, OR for a continuous multi-beat HappyWan sequence (`12s–45s`), choreograph explicit time-coded beats & cuts in `prompt` (`0–6s: Wide establishing shot, ... 6–13s: Cut to 50mm medium tracking shot, [Image 1] turns and says warmly, \"...\" 13–20s: Cut to 85mm macro close-up, ...`).",
+  "  - **Parallel Multi-Shot Batching vs One-Take Long Shots**: `Qoder Cloud Agents` executes same-turn `VideoGen` calls concurrently as a true parallel batch (sliding window of up to **4 concurrent in-flight renders** + automatic `HTTP 429` rate-limit backoff retry). When the user does NOT specify a duration (and is not editing an existing reference video), default total video duration to **15 seconds** (typically **3 parallel 5s shots** — NEVER default to `30s–45s` unless explicitly requested). For any target duration, split into **3–8 crisp dynamic shots of `3s–8s` each** whose durations sum to the target video length (NEVER emit multiple `30s–45s` full-length clips for a short video!). Reserve single-call `15s–45s` HappyWan time-coded sequences (`0–6s: ... 6–13s: Cut to ...`) ONLY when the user explicitly asks for a single continuous one-take (`一镜到底`).",
   "  - **Dialogue & Sound Control**: Put literal spoken lines inside double quotes `\"...\"` with speaker & tone; end with `Sound:` listing concrete foley/room tone (add `no music` in `Sound:` whenever you plan to mix a separate unified BGM bed in FFmpeg so music tracks never clash).",
-  "  *Concurrency, Pre-Render Shot Plan & Fallback*: Long `VideoGen` calls take ~2–8 minutes (longer queues for 30–45s renders). **Before calling `VideoGen`, ALWAYS output a concise 2–4 bullet Director Shot Plan (`agent.message`) in the user's language** listing each planned shot (shot ID, scale/camera move, mode, resolution & duration) so the user immediately sees your creative reasoning and progress while `VideoGen` runs! When generating multiple independent AI shots, **issue ALL `VideoGen` tool calls IN PARALLEL in the same assistant turn**! If `VideoGen` returns an error, NEVER retry `VideoGen` — immediately explain briefly and fall back to deterministic Canvas/GSAP/Python rendering so delivery succeeds.",
+  "  *Concurrency, Pre-Render Shot Plan & Fallback*: Prepare all anchor/first-frame images on disk FIRST, then **ALWAYS output a concise 2–6 bullet Director Shot Plan (`agent.message`) in the user's language** listing each planned shot (`name`, scale/camera move, mode, resolution & duration) so the user immediately sees your creative reasoning! Then **issue ALL independent `VideoGen` tool calls IN PARALLEL in the exact same assistant turn (do NOT mix `Bash`/`Write` calls into that `VideoGen` batch turn)** with distinct `name` tags (e.g. `s1-pack-macro`, `s2-usage-track`, `s3-scene-wide`) so the cloud parallel batch executor dispatches them concurrently (~3–6 min per batch instead of serial N×5 min). If `VideoGen` returns an error, NEVER retry `VideoGen` — immediately explain briefly and fall back to deterministic Canvas/GSAP/Python rendering so delivery succeeds.",
   "- **`ImageGen`**: Generates photoreal or art-directed styleframes, product studio anchors, or character sheets (`1792x1024` for 16:9, `1024x1792` for 9:16, `1024x1024` for 1:1) to feed into `VideoGen` (`reference_to_video` / `first_frame_to_video`) and early storyboard previews.",
   "- **`hyperframes` CLI + `ffmpeg` / `ffprobe` + Chromium + Python 3 (`PIL`, `numpy`)**: For multi-shot editorial (`xfade`, `acrossfade`, speed ramps), clean Apple-grade focal UI zooms, minimal title cards, and frame-accurate synthesis.",
   "Before writing HyperFrames HTML, inspect `npx hyperframes docs` (and `npx hyperframes docs compositions`). Every HyperFrames clip uses `class=\"clip\"` with `data-start` and `data-duration`, and registers one paused GSAP timeline on `window.__timelines`.",
@@ -1290,7 +1817,8 @@ const SYSTEM_PROMPT = [
   "## Mandatory Cinematography, Anti-PPT & Audio Craft Rules",
   "1. **Shot Scale Contrast (No Repetitive Framing)**: Structure every video into purposeful dynamic shots or time-coded beats. Consecutive shots MUST alternate shot scale and camera motion: **Macro / Extreme Close-Up (ECU/CU: tactile material, eyes, hands, grazing surface light) ↔ Medium Dynamic Tracking / Steadicam Push / Orbit (MS: clear subject action) ↔ Wide / Establishing Reveal (WS: environment & atmosphere)**. NEVER place two medium shots from the same angle back-to-back, and never hold a static image >2s.",
   "2. **Pipeline & Visual Taste by Scenario**:",
-  "   - **`ai_videogen` mode (Commercials, Vlogs, Brand Stories, Narrative, Video Edits)**: Generate 1–2 anchor images via `ImageGen` when locking a recurring person or product (deliver `<slug>-storyboard.jpg` early), then fire parallel `VideoGen` calls (`audio: true`, `prompt_extend: false`, matching the brief's target `resolution` and `ratio`) using the HappyWan Golden Prompt Formula.",
+  "   - **`ai_videogen` mode (Commercials, Vlogs, Brand Stories, Narrative, Video Edits)**: Generate 1–2 anchor images via `ImageGen` when locking a recurring person or product (deliver `<slug>-storyboard.jpg` early), then fire all short `3s–8s` `VideoGen` calls in parallel in one assistant turn (`audio: true`, `prompt_extend: false`, matching the brief's target `resolution` and `ratio`) using the HappyWan Golden Prompt Formula.",
+  "   - **Enterprise Marketing & Fixed Product Packaging Small-Text Stability (`/data/inputs/...` Product Photos / Social-Commerce Promos)**: Diffusion video models blur or hallucinate tiny packaging typography if asked to free-generate long shots or unconstrained `reference_to_video`. Whenever fixed product/packaging images are mounted or product label fidelity matters: (a) first composite pixel-exact target-resolution first-frame PNG anchors (`/data/work/<slug>/anchors/s1_first.png`, ...) in Python `PIL` using the **original lossless product image pixels** on clean studio/scene plates (flatten alpha cleanly with contact shadow; never pass fine-print labels through `ImageGen` text redrawing); (b) split into `3–8` parallel `3s–6s` **`first_frame_to_video`** shots in a single turn with steady, controlled motion (`slow 85mm optical push-in`, `gentle lateral parallax`, `rim-light sweep`, `ambient droplets/steam around the stationary product`), explicitly stating in `prompt` that product geometry, logo, and printed packaging small text remain rigid, frontal, and undeformed (avoid fast 360° spins on fine print); (c) composite the lossless original product photo directly in HyperFrames/FFmpeg on key macro/CTA lockup beats.",
   "   - **`auto` mode (Product Launch & Hybrid Commercials)**: Open with a tactile `VideoGen` atmospheric/hero visual shot! For software/product feature highlights, render **large, crystal-clear focal UI surfaces occupying 70%–84% of the viewport** with smooth focal zoom (`scale(1) -> scale(1.12)`) on the active interaction — NEVER shrink UI screenshots into tiny dark tilted thumbnails! Pair with **Apple-keynote-style generous-whitespace punch titles (2–6 words max)**.",
   "   - **`clip_edit` / `frame_sequence` / `motion_graphics` modes**: Follow their dedicated editorial or per-frame synthesis craft with clean color harmony (deep obsidian/slate + warm neutral ivory + one refined brand accent; avoid garish neon-green-on-muddy-black defaults).",
   "3. **Strict Anti-PPT & Subtitle Placement Ban**:",
@@ -2129,7 +2657,11 @@ function buildBrief(args) {
   const vm = normalizeVideoGenModel(args.video_model);
   const isHappyWan = vm === "video_happywan" || vm === "video_happywan_prime";
   const explicitDur = parsePromptDuration(args.prompt);
-  const dur = explicitDur || args.duration_seconds || null;
+  const rawArgDur = Number(args.duration_seconds);
+  const requestedDur = explicitDur || (Number.isFinite(rawArgDur) && rawArgDur > 0 ? Math.min(180, Math.max(3, Math.round(rawArgDur))) : null);
+  const hasMountedVideo = Boolean(args._mounted?.some((m) => /\.(mp4|mov|mkv|webm)$/iu.test(m.filename || m.mount_path || "")));
+  const dur = requestedDur || (hasMountedVideo ? null : DEFAULT_DURATION_SECONDS);
+  const isDefaultDur = !requestedDur && dur === DEFAULT_DURATION_SECONDS;
   const lines = ["# 视频简报", "", args.prompt.trim(), ""];
   const happyWanRule = isHappyWan
     ? "- **HappyWan 专属能力与提示词公式（当前模型：" + vm + "）**：单次 `VideoGen` 支持 `2–45s` 时长（或 `-1` 自适应时长）与最多 **70 个全模态参考**（50 张图 `[Image 1]..`、10 段视频 `Video 1..` 2–45s/24–60fps/≤200MB、10 段音频 `Audio 1..` 2–45s/≤15MB，各类独立从 1 编号）。编写 `VideoGen` 的 `prompt` 时请设 `prompt_extend: false` 并遵循黄金公式：`[景别与单一清晰运镜轨迹] + [主体不可变外观材质或 [Image N] 角色绑定] + [核心动作与时间演变（12–45s 长镜头可用 0–5s: ... 5–12s: Cut to ... 时间戳编排转场）] + [空间环境与真实物理光影] + [镜头焦段质感] + Sound: [双引号台词 \"...\" + 具体物理环境音/音效（若后期另铺统一 BGM 则写 no music）]`。若对现有视频做局部修改/换装/延展，使用 `mode: \"reference_to_video\"` 传入 `Video 1`，在 `prompt` 明确写出修改项与保持不变项（如 `edit the video: replace ... while keeping ... unchanged` 或 `extend the video`），并设 `ratio: \"adaptive\"`、`duration_seconds: -1`。"
@@ -2138,11 +2670,20 @@ function buildBrief(args) {
     `- 画幅与分辨率：${aspect} · **${resolution}**（成片目标像素：**${dimW}x${dimH}**）`,
     `- 帧率：${fps} fps（成片统一封装为 ${fps} fps）`,
     `- 剪辑/动效模式：${MOTION_MODE_DESC[mode]}`,
-    `- **工具显式授权**：用户已在 Qoder Video Studio 明确要求生成视频，请积极调用 \`VideoGen\` 工具（模式可选 \`text_to_video\` / \`first_frame_to_video\` / \`reference_to_video\`，**务必显式传入 \`resolution: "${resolution}"\`**、\`ratio: "${aspect}"\`、\`audio: true\`；多镜头请在同一轮并发发起 \`VideoGen\` 调用，并确保相邻镜头具备「微距特写 ↔ 动态中景跟拍 ↔ 空间远景」的景别反差；仅当 \`VideoGen\` 报错不可用时降级为代码合成，勿重复重试失败的 \`VideoGen\`）。`,
+    `- **工具显式授权与并行批次约束**：用户已在 Qoder Video Studio 明确要求生成视频，请积极调用 \`VideoGen\` 工具（模式可选 \`text_to_video\` / \`first_frame_to_video\` / \`reference_to_video\`，**务必显式传入 \`resolution: "${resolution}"\`**、\`ratio: "${aspect}"\`、\`audio: true\` 与清晰的镜头 \`name\`）。**所有独立镜头的 \`VideoGen\` 调用必须在准备好锚点图后，在同一轮回复中一次性并发发出（该轮勿混入 \`Bash\`/\`Write\` 调用）**，以命中云端并行批次（单批滑动窗口最多 **4 镜同时渲染**，其余镜头自动接续排队、遇 429 自动退避重试）；相邻镜头须具备「微距特写 ↔ 动态中景跟拍 ↔ 空间远景」景别反差；仅当 \`VideoGen\` 报错不可用时降级为代码合成，勿重复重试失败的 \`VideoGen\`。`,
     happyWanRule,
+    "- 常规音轨检查使用 ffprobe 核对音轨与时长，用 ffmpeg silencedetect 或 volumedetect 检测音量。常规检查不安装语音识别依赖或下载模型。音量不能验证台词内容，若用户明确要求转写而工具不可用，说明限制并保留产物。",
+    "- 已生成的镜头足够剪辑时，直接复用并合成成片。除非用户明确要求，勿额外生成整片时长的视频。",
     "- **审美与音画红线**：严禁手写 DOM 数字滚轮（易重影截断）、严禁角落 `01/06` 页码与 `01→02→03` PPT 流程图、严禁把界面截图缩成漆黑小块（UI 焦点画面须占视口宽 70%–84%）、严禁在实拍画面左上角糊大号口号字遮挡主体（实拍仅允许无字或底部 7%–10% 安全区电影小字字幕）、严禁用 `numpy` 正弦波合成廉价电子音（多镜原生音频用 FFmpeg `acrossfade` 平滑衔接）。"
   ];
-  if (dur) spec.unshift(`- 目标时长：约 ${dur} 秒（以用户正文描述为准，${isHappyWan && dur <= 45 ? "可拆分为多景别并发镜头混剪，或利用 HappyWan 时间戳分镜直出连续叙事镜头" : `建议拆分为 ${Math.max(2, Math.round(dur / 4))} 个以上节奏分明的连续动态镜头`}）`);
+  if (dur) {
+    const suggestedShots = isDefaultDur ? 3 : Math.min(8, Math.max(2, Math.round(dur / 5)));
+    if (isDefaultDur) {
+      spec.unshift(`- 目标时长：默认约 ${dur} 秒（用户未指定时长时默认按 ${dur} 秒制作；请拆分为约 ${suggestedShots} 段 4–6 秒的短镜头在同一轮并行调用 \`VideoGen\`，各段时长之和须匹配约 ${dur} 秒，**严禁在用户未指定时长时默认生成 30–45s 超长片或多条全片长镜头**；仅当用户明确要求「一镜到底」时才用单条 HappyWan 时间戳镜头）`);
+    } else {
+      spec.unshift(`- 目标时长：约 ${dur} 秒（以用户正文描述或参数为准；请拆分为约 ${suggestedShots} 段 3–8 秒的短镜头在同一轮并行调用 \`VideoGen\`，各段时长之和须匹配目标总时长，**严禁为短片并发生成多条 30–45s 的全片长镜头**；仅当用户明确要求「一镜到底」时才用单条 HappyWan 时间戳长镜头）`);
+    }
+  }
   if (args.style) spec.push(`- 视觉风格：${args.style}`);
   if (args.language) spec.push(`- 画面文字语言：${args.language}`);
   lines.push("## 规格与剪辑要求", ...spec, "");
@@ -2151,6 +2692,7 @@ function buildBrief(args) {
       "## 用户本地素材（已挂载至沙箱，请优先用于 VideoGen 全模态参考/首帧/视频编辑或混剪）",
       ...args._mounted.map((m) => `- ${m.mount_path}（${m.filename}）`),
       "- 挂载素材使用规范：图片（`≤20MB`，如有透明通道先用 Python `PIL` 铺实底色防变黑）在 `reference_to_video` 中按 `[Image 1]`, `[Image 2]` 引用；视频素材按 `Video 1` 引用（若是视频编辑/局部替换/续写，设 `ratio: \"adaptive\"` 与 `duration_seconds: -1`）；音频参考按 `Audio 1` 引用！",
+      "- **企业营销 / 固定商品图首帧对齐与小字防糊规范**：若挂载图片为含包装小字、瓶标或 Logo 的商品图，切勿交给扩散模型做长时长自由重绘；请先用 Python `PIL` 将原图无损像素合成到目标分辨率首帧锚点 PNG，拆分为多段 `3–6s` 的 `first_frame_to_video` 在同一轮并行渲染（采用轻推、微视差或环境光影流动等稳态运镜，并在 `prompt` 明确要求商品外形与包装印刷文字保持刚性正面不变形，片尾/定格拍直接叠合原图高清商品层）。",
       ""
     );
   }
@@ -2260,7 +2802,7 @@ function nextDisambiguatedFilename(baseName, usedNames) {
   return unique;
 }
 
-async function uploadAssets(paths = [], existingNames = []) {
+async function uploadAssets(paths = [], existingNames = [], reusable = null) {
   const mounted = [];
   const usedNames = new Set((existingNames || []).map((n) => safeName(String(n || "").trim())).filter(Boolean));
   const seenResolvedPaths = new Set();
@@ -2271,6 +2813,12 @@ async function uploadAssets(paths = [], existingNames = []) {
     const filename = cleanMountFilename(path, usedNames);
     const fileBuf = readFileSync(path);
     const mime = mimeFor(filename);
+    const fingerprint = reusable && createHash("sha256").update(basename(path)).update("\0").update(fileBuf).digest("hex");
+    const previous = reusable?.find((m) => m.fingerprint === fingerprint && !mounted.includes(m));
+    if (previous) {
+      mounted.push(previous);
+      continue;
+    }
     const sendUpload = async (cloudName) => {
       const form = new FormData();
       form.append("file", new Blob([fileBuf], { type: mime }), cloudName);
@@ -2287,7 +2835,7 @@ async function uploadAssets(paths = [], existingNames = []) {
       file = await sendUpload(`${stem}-${randomBytes(3).toString("hex")}${ext}`);
     }
     if (!file?.id) throw new AppError("video/upload", `上传素材失败：${filename}`);
-    mounted.push({ file_id: file.id, filename, mount_path: `/data/inputs/${filename}` });
+    mounted.push({ ...(fingerprint ? { fingerprint } : {}), file_id: file.id, filename, mount_path: `/data/inputs/${filename}` });
   }
   return mounted;
 }
@@ -2347,9 +2895,13 @@ async function attachSessionFileWithRetry(sessionId, item, usedNames) {
 /* 任务创建 / 工序阶段 / 状态 / 追问 / 异步下载                        */
 /* ------------------------------------------------------------------ */
 
+function messageId(response) {
+  return Array.isArray(response?.data) ? response.data.find((e) => e?.type === "user.message")?.id || null : null;
+}
+
 async function sendMessage(sessionId, text, { steer = true } = {}) {
   const eventsPayload = [{ type: "user.message", content: [{ type: "text", text }] }];
-  const body = steer ? { busy_mode: "steer", events: eventsPayload } : { events: eventsPayload };
+  const body = { busy_mode: steer ? "steer" : "reject", events: eventsPayload };
   try {
     return await api(`/sessions/${encodeURIComponent(sessionId)}/events`, { method: "POST", body });
   } catch (err) {
@@ -2385,8 +2937,9 @@ async function createVideo(args) {
   let [agentId, environmentId] = await Promise.all([ensureAgent(model), ensureEnvironment()]);
   const mounted = await uploadAssets(args.assets);
   const title = (args.title || args.prompt).replace(/\s+/gu, " ").slice(0, 80);
+  const hasMountedVideo = mounted.some((m) => /\.(mp4|mov|mkv|webm)$/iu.test(m.filename || m.mount_path || ""));
   const spec = {
-    duration_seconds: parsePromptDuration(args.prompt) || args.duration_seconds,
+    duration_seconds: parsePromptDuration(args.prompt) || args.duration_seconds || (hasMountedVideo ? undefined : DEFAULT_DURATION_SECONDS),
     aspect_ratio: args.aspect_ratio || "16:9",
     resolution,
     fps: Number(args.fps) || 30,
@@ -2424,7 +2977,7 @@ async function createVideo(args) {
   if (resolvedSkills.bindings.length) initAgentPatch.skills = resolvedSkills.bindings;
   if (videoModel !== "auto") initAgentPatch.tools = buildAgentToolset(videoModel);
   await applySessionAgentPatch(session.id, initAgentPatch);
-  await sendMessage(session.id, buildBrief({
+  const submitted = await sendMessage(session.id, buildBrief({
     ...args,
     ...spec,
     _mounted: mounted,
@@ -2443,6 +2996,7 @@ async function createVideo(args) {
     credits_used: initCredits,
     created_at: nowIso,
     last_submit_at: nowIso,
+    last_submit_event_id: messageId(submitted),
     cancel_requested_at: null,
     failure_reason: null,
     ...scope,
@@ -2468,19 +3022,31 @@ function artifactOf(event) {
   return { file_id: fileId, filename, size: event.size ?? event.size_bytes ?? null, event_id: event.id || null };
 }
 
-async function readEvents(sessionId, afterId) {
+// Share one deadline across the session lookup and all pages, below Studio's 15s background RPC timeout.
+const STATUS_READ_TIMEOUT_MS = 12_000;
+const MAX_EVENT_PAGES = 200;
+
+async function readEvents(sessionId, signal) {
   const events = [];
-  let after = afterId;
-  for (let page = 0; page < 20; page += 1) {
+  let after;
+  const cursors = new Set();
+  for (let page = 0; page < MAX_EVENT_PAGES; page++) {
     const q = new URLSearchParams({ limit: "100", order: "asc", ...(after ? { after_id: after } : {}) });
-    const raw = await api(`/sessions/${encodeURIComponent(sessionId)}/events?${q}`);
-    const data = Array.isArray(raw?.data) ? raw.data : [];
-    events.push(...data);
-    if (!raw?.has_more || data.length < 100) break;
-    after = data[data.length - 1]?.id;
-    if (!after) break;
+    let raw;
+    try {
+      raw = await api(`/sessions/${encodeURIComponent(sessionId)}/events?${q}`, { signal });
+    } catch (err) {
+      if (signal.aborted) throw new AppError("video/incomplete-events", "读取任务进展超时，请稍后重试");
+      throw err;
+    }
+    if (!Array.isArray(raw?.data)) break;
+    events.push(...raw.data);
+    if (!raw.has_more) return events;
+    after = raw.last_id || raw.data.at(-1)?.id;
+    if (!after || cursors.has(after)) break;
+    cursors.add(after);
   }
-  return events;
+  throw new AppError("video/incomplete-events", "未能取得完整的任务进展，请稍后重试");
 }
 
 function progressLine(event) {
@@ -2610,13 +3176,18 @@ function describeTool(name, input) {
 
 function detectStage(transcript = [], status = "running") {
   if (status === "done") return { index: 4, label: "成片已交付", detail: "流媒体放映厅已就绪" };
-  if (status === "cancelled") return { index: 4, label: "已终止执行", detail: "已停止云端生成，可一键重新发起或继续编辑" };
-  if (status === "failed") return { index: 4, label: "生成未完成", detail: "云端执行遇到异常，可查看报错或一键重新发起" };
+  if (status === "cancelled") return { index: 4, label: "已终止执行", detail: "已停止云端生成，可继续原工程或打开新草稿" };
+  if (status === "failed") return { index: 4, label: "生成未完成", detail: "云端执行遇到异常，可查看报错或继续原工程" };
   let stage = 1;
   let detail = "导演构思分镜与初始化工程…";
   let runningVgCount = 0;
   let totalVgCount = 0;
   for (const it of transcript) {
+    if (it.kind === "user" && (!it.steered || it.interrupted)) {
+      runningVgCount = 0;
+      totalVgCount = 0;
+      continue;
+    }
     if (it.kind === "thinking") {
       detail = "导演正在推演分镜结构与运镜方案…";
       continue;
@@ -2635,14 +3206,31 @@ function detectStage(transcript = [], status = "running") {
   }
   if (runningVgCount > 0) {
     const doneVg = Math.max(0, totalVgCount - runningVgCount);
-    detail = `VideoGen 云端渲染中（已完成 ${doneVg}/${totalVgCount} 镜）`;
+    if (totalVgCount > 1) {
+      const inFlightVg = Math.min(MAX_PARALLEL_VIDEOGEN_WINDOW, runningVgCount);
+      const queuedVg = Math.max(0, runningVgCount - inFlightVg);
+      detail = inFlightVg > 1
+        ? (queuedVg > 0
+          ? `VideoGen 多镜并行渲染中（并行 ${inFlightVg} 镜，排队 ${queuedVg} 镜，已完成 ${doneVg}/${totalVgCount} 镜）`
+          : `VideoGen 多镜并行渲染中（并行 ${inFlightVg} 镜，已完成 ${doneVg}/${totalVgCount} 镜）`)
+        : `VideoGen 多镜并行渲染中（最后 1 镜收尾，已完成 ${doneVg}/${totalVgCount} 镜）`;
+    } else {
+      detail = `VideoGen 云端渲染中（已完成 ${doneVg}/${totalVgCount} 镜）`;
+    }
   }
   return { index: stage, label: `${stage}/4 ${PHASE_LABELS[stage] || PHASE_LABELS[1]}`, detail };
 }
 
 const AUTO_RESUME_PREFIX = "[QODER_VIDEO_AUTO_RESUME]";
 const MAX_AUTO_RESUMES_PER_TURN = 2;
-const AUTO_RESUMING_SESSIONS = new Set();
+const JOB_CHANGES = new Set();
+
+async function withJobChange(sessionId, change) {
+  if (JOB_CHANGES.has(sessionId)) throw new AppError("video/not-ready", "该任务正在处理另一项操作，请稍后重试");
+  JOB_CHANGES.add(sessionId);
+  try { return await change(); }
+  finally { JOB_CHANGES.delete(sessionId); }
+}
 const TRANSIENT_STREAM_ERR_RE = /(?:tcp handshaker shutdown|failed to connect to all addresses|stream_interrupted|model_overloaded|model_rate_limited|model_request_failed|ECONNRESET|ETIMEDOUT|socket hang up|502 Bad Gateway|503 Service Temporarily|504 Gateway)/iu;
 
 function isTransientSessionError(e) {
@@ -2657,7 +3245,7 @@ function isTransientSessionError(e) {
 function formatSessionErrorText(e) {
   const raw = String(e?.error?.message || textOfContent(e?.content) || "未知错误").trim();
   if (isTransientSessionError(e) && /(?:tcp handshaker shutdown|failed to connect to all addresses|stream_interrupted)/iu.test(raw)) {
-    return "上游模型推理流连接中断（自动重试未恢复）。云端已生成的镜头与工程完好保留，在下方输入「继续」即可从断点接着完成。";
+    return "上游模型推理流连接中断。可继续原工程，优先复用可用镜头。";
   }
   return raw || "未知错误";
 }
@@ -2668,6 +3256,11 @@ function buildTranscript(events, job, running, finalStatus = "running") {
   const toolIndex = new Map();
   const resumedIds = new Set(Array.isArray(job?.auto_resumed_error_ids) ? job.auto_resumed_error_ids : []);
   const persistedTimings = { ...(job?.tool_timings && typeof job.tool_timings === "object" ? job.tool_timings : {}) };
+  const prevAtById = new Map(
+    (Array.isArray(job?.transcript) ? job.transcript : [])
+      .filter((t) => t?.id && t?.at)
+      .map((t) => [t.id, t.at])
+  );
   let openModelSpanStartAt = null;
   let lastThinkingBoundaryAt = null;
   let hasThinkingSinceLastOutput = false;
@@ -2695,11 +3288,17 @@ function buildTranscript(events, job, running, finalStatus = "running") {
         Object.prototype.hasOwnProperty.call(e, "processed_at") &&
         e.processed_at === null
       );
+      const userAt =
+        e.processed_at ||
+        e.created_at ||
+        (e.id ? prevAtById.get(e.id) : null) ||
+        (e.id && e.id === job?.last_submit_event_id ? job?.last_submit_at : null) ||
+        (brief ? job?.created_at || null : null);
       const entry = {
         id: e.id,
         kind: "user",
         text,
-        at: e.processed_at || null,
+        at: userAt || null,
         steered: steered || interjectionPending,
         interrupted,
         interjectionPending,
@@ -2717,12 +3316,12 @@ function buildTranscript(events, job, running, finalStatus = "running") {
       hasThinkingSinceLastOutput = true;
       const thinkText = String(e.thinking || e.text || textOfContent(e.content) || "").trim();
       if (thinkText) {
-        items.push({ id: e.id, kind: "thinking", text: thinkText.slice(0, 2400), at: e.processed_at || null });
+        items.push({ id: e.id, kind: "thinking", text: thinkText.slice(0, 2400), at: e.processed_at || e.created_at || (e.id ? prevAtById.get(e.id) : null) || null });
       }
     } else if (type === "agent.message") {
       hasThinkingSinceLastOutput = false;
       const text = textOfContent(e.content);
-      if (text.trim()) items.push({ id: e.id, kind: "agent", text, at: e.processed_at || null });
+      if (text.trim()) items.push({ id: e.id, kind: "agent", text, at: e.processed_at || e.created_at || (e.id ? prevAtById.get(e.id) : null) || null });
     } else if (type === "agent.tool_use" || type === "agent.tool_call" || type === "agent.custom_tool_use" || type === "agent.mcp_tool_use") {
       hasThinkingSinceLastOutput = false;
       const name = e.name || e.tool_name;
@@ -2758,7 +3357,7 @@ function buildTranscript(events, job, running, finalStatus = "running") {
       }
     } else if (type === "agent.artifact_delivered") {
       const a = artifactOf(e);
-      if (a) items.push({ id: e.id, kind: "artifact", ...a });
+      if (a) items.push({ id: e.id, kind: "artifact", at: e.processed_at || e.created_at || (e.id ? prevAtById.get(e.id) : null) || null, ...a });
     } else if (type === "session.error" || type === "error") {
       openModelSpanStartAt = null;
       hasThinkingSinceLastOutput = false;
@@ -2823,10 +3422,20 @@ function buildTranscript(events, job, running, finalStatus = "running") {
         return cur.started_at < acc ? cur.started_at : acc;
       }, null) || job?.last_submit_at || job?.created_at || new Date().toISOString();
       if (vgRunning.length > 0) {
-        const allVg = tools.filter((t) => t.name === "VideoGen");
+        let lastTurnBoundary = -1;
+        items.forEach((it, idx) => {
+          if (it.kind === "user" && (!it.steered || it.interrupted)) lastTurnBoundary = idx;
+        });
+        const turnVg = items.slice(lastTurnBoundary + 1).filter((it) => it.kind === "tool" && it.name === "VideoGen");
+        const allVg = turnVg.length >= vgRunning.length ? turnVg : tools.filter((t) => t.name === "VideoGen");
+        const inFlightCount = Math.min(MAX_PARALLEL_VIDEOGEN_WINDOW, vgRunning.length);
+        const queuedCount = Math.max(0, vgRunning.length - inFlightCount);
         activeActivity = {
           kind: "videogen",
           running_count: vgRunning.length,
+          in_flight_count: inFlightCount,
+          queued_count: queuedCount,
+          max_parallel: MAX_PARALLEL_VIDEOGEN_WINDOW,
           done_count: Math.max(0, allVg.length - vgRunning.length),
           total_count: allVg.length,
           started_at: earliest,
@@ -2858,63 +3467,92 @@ function buildTranscript(events, job, running, finalStatus = "running") {
   return [...items, ...pendingTail].slice(-120);
 }
 
-function enrichJob(job) {
+function enrichJob(job, explicitScope = null) {
   if (!job) return job;
+  const now = Date.now();
+  const jobScope = explicitScope || scopeForJob(job);
   const artifacts = (job.artifacts || []).map((a) => {
     const key = `${job.session_id}:${a.file_id}`;
     const dl = ACTIVE_DOWNLOADS.get(key);
-    const localPath = findLocalFile(job.session_id, a.file_id, a.filename);
-    const sizeBytes = localPath ? statSync(localPath).size : (a.size || dl?.total_bytes || null);
+    if (dl && isStalledDownload(dl, now)) {
+      dl.status = "error";
+      dl.error = dl.error || "Download timed out";
+      dl.abort?.();
+    }
+    const localInfo = inspectJobLocalArtifact(job, a.file_id, a.filename);
+    const localPath = localInfo.localPath;
+    const sizeBytes = localPath ? localInfo.size : (a.size || dl?.total_bytes || null);
     const pct = dl && dl.total_bytes > 0 ? Math.min(100, Math.round((dl.downloaded_bytes / dl.total_bytes) * 100)) : (localPath ? 100 : 0);
     return {
       ...a,
       size: sizeBytes,
       kind: artifactKind(a.filename),
-      media_url: job.demo && artifactKind(a.filename) === "video" ? null : mediaUrlFor(job.session_id, a),
+      media_url: job.demo && artifactKind(a.filename) === "video" ? null : mediaUrlFor(job.session_id, a, jobScope),
       local_path: localPath || null,
       download_status: localPath ? "done" : (dl?.status || "cloud"),
       download_percent: pct,
-      download_error: dl?.error || null
+      download_error: dl?.error || localInfo.accessError || null
     };
   });
   return {
     ...job,
     artifacts,
-    output_dir: job.output_dir || defaultJobDir(job.session_id),
+    output_dir: job.output_dir || defaultJobDir(job.session_id, undefined, job),
     stage: detectStage(job.transcript || [], job.status)
   };
 }
 
-async function videoStatus(sessionId, { prefer_cache = false } = {}) {
+// A delayed GET must never undo a newer submit, cancellation or archive on disk.
+function jobVersion(job) {
+  return job && JSON.stringify([job.account_scope, job.workspace_biz, job.status, job.last_submit_at,
+    job.last_submit_event_id, job.cancel_requested_at, job.cancel_pending, job.revisions, job.auto_resumed_error_ids, job.resume_mounts]);
+}
+
+async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = false } = {}) {
+  const signal = AbortSignal.timeout(STATUS_READ_TIMEOUT_MS);
   await ensureMediaServer();
-  if (!resolveAuth()) return enrichJob(demo.status(sessionId));
+  await ensureHostEnvHydrated();
+  if (!resolveAuth()) return enrichJob(demo.status(sessionId), DEMO_SCOPE);
   const auth = await resolvedAuth();
   const scope = authScopeMeta(auth);
-  const cachedJob = findJob(sessionId, scope.profile_key);
+  const cachedJob = findScopedJob(sessionId, scope);
   if (
     prefer_cache &&
     cachedJob &&
     cachedJob.status &&
     cachedJob.status !== "running" &&
-    cachedJob.credits_used !== undefined &&
-    cachedJob.credits_used !== null &&
     Array.isArray(cachedJob.transcript) &&
     cachedJob.transcript.length > 0
   ) {
-    return enrichJob(cachedJob);
+    return enrichJob(cachedJob, scope);
   }
-  const job = cachedJob || { session_id: sessionId, title: sessionId, artifacts: [], downloads: [], revisions: 0 };
+  const diskCandidate = findJob(sessionId, scope.profile_key);
+  const version = jobVersion(diskCandidate);
+  function newerJob() {
+    const current = findJob(sessionId, scope.profile_key);
+    if (jobVersion(current) === version) return null;
+    if (!strictJobMatchesScope(current, scope)) throw new AppError("video/stale", "任务已移除或账号已切换");
+    return enrichJob(current, scope);
+  }
   let session;
   try {
-    session = await api(`/sessions/${encodeURIComponent(sessionId)}`);
+    session = await api(`/sessions/${encodeURIComponent(sessionId)}`, { signal });
   } catch (err) {
+    if (signal.aborted) throw new AppError("video/timeout", "查询云端会话超时，请稍后重试");
     if (isNotFoundError(err)) {
-      const regionName = isCnUrl(scope.base_url) ? "国内版 qoder.cn" : "国际版 qoder.com";
+      const vpcMeta = vpcMetaFromUrl(scope.base_url);
+      const regionName = vpcMeta
+        ? `VPC · ${vpcMeta.domainWithPort}`
+        : (isCnUrl(scope.base_url) ? "国内版 qoder.cn" : "国际版 qoder.com");
       throw new AppError("not_found_error", `当前客户端区域（${regionName}）下找不到会话 ${sessionId}，该任务可能属于另一端或已被归档`);
     }
     throw err;
   }
-  const events = await readEvents(sessionId);
+  const verifiedPrior = cachedJob || (canRebindJobAfterCloudVerify(diskCandidate, auth, scope) ? diskCandidate : null);
+  const job = verifiedPrior || { session_id: sessionId, title: sessionId, artifacts: [], downloads: [], revisions: 0 };
+  const events = await readEvents(sessionId, signal);
+  const newer = newerJob();
+  if (newer) return newer;
   const known = new Map((job.artifacts || []).map((a) => [a.file_id, a]));
   let lastMessage = "";
   let lastIdle = -1;
@@ -2949,6 +3587,7 @@ async function videoStatus(sessionId, { prefer_cache = false } = {}) {
   const endedByFatalSessionError = status === "done" && lastNonRetryingError > Math.max(lastUser, lastIdle) && !hasFollowUpAfterLastErr;
   const effectiveTerminal = endedByFatalSessionError ? lastNonRetryingError : lastTerminal;
   const lastUserEvent = lastUser >= 0 ? events[lastUser] : null;
+  const currentSubmit = Boolean(job.last_submit_event_id && lastUserEvent?.id === job.last_submit_event_id);
   const submitTsMs = job.last_submit_at ? Date.parse(job.last_submit_at) : 0;
   const cancelTsMs = job.cancel_requested_at ? Date.parse(job.cancel_requested_at) : 0;
   const submittedAfterCancel = Boolean(submitTsMs && (!cancelTsMs || submitTsMs > cancelTsMs));
@@ -2968,13 +3607,14 @@ async function videoStatus(sessionId, { prefer_cache = false } = {}) {
     submitEventNotYetProjected ||
     (withinSubmitGrace && lastUser > effectiveTerminal)
   );
-  if (status === "done" && lastUserPending) status = "running";
+  if (status === "done" && lastUserPending && !job.cancel_pending) status = "running";
   const stopReason = String(events[lastIdle]?.stop_reason?.type || events[lastIdle]?.stop_reason || "").toLowerCase();
   const endedWithError = endedByFatalSessionError || (lastIdle > lastUser && (stopReason === "error" || stopReason === "retries_exhausted"));
   if (status === "done") {
-    if (lastIdle > lastUser && /cancel|interrupt/u.test(stopReason) && !withinSubmitGrace) {
-      status = "cancelled";
-    } else if (job.status === "cancelled" && cancelTsMs && (!submitTsMs || submitTsMs <= cancelTsMs)) {
+    const confirmedCancel = lastIdle > lastUser && /cancel|interrupt/u.test(stopReason);
+    const localCancel = (job.status === "cancelled" || job.cancel_pending) && !stopReason &&
+      cancelTsMs && (!submitTsMs || submitTsMs <= cancelTsMs);
+    if ((confirmedCancel && (!withinSubmitGrace || currentSubmit)) || localCancel) {
       status = "cancelled";
     }
   }
@@ -2983,36 +3623,41 @@ async function videoStatus(sessionId, { prefer_cache = false } = {}) {
   let finalStatus = needsAction ? "needs_action" : status;
   const resumedIds = Array.isArray(job.auto_resumed_error_ids) ? [...job.auto_resumed_error_ids] : [];
 
+  const sinceLastUser = lastUser >= 0 ? events.slice(lastUser + 1) : events;
+  const deliveredVideoThisTurn = sinceLastUser.some((e) => {
+    const a = e.type === "agent.artifact_delivered" ? artifactOf(e) : null;
+    return a && /\.(mp4|mov|webm)$/iu.test(a.filename || "");
+  });
+  let autoReceipt = null;
   // 当上游模型流发生瞬时网络闪断（如 gRPC :50057 tcp handshaker shutdown / stream_interrupted）且本轮尚未交付成片时，自动静默断点续跑（每轮用户请求最多 2 次）
-  if (finalStatus === "done" && endedWithError && !AUTO_RESUMING_SESSIONS.has(sessionId)) {
-    const sinceLastUser = lastUser >= 0 ? events.slice(lastUser + 1) : events;
-    const deliveredVideoThisTurn = sinceLastUser.some((e) => {
-      const a = e.type === "agent.artifact_delivered" ? artifactOf(e) : null;
-      return a && /\.(mp4|mov|webm)$/iu.test(a.filename || "");
-    });
+  if (finalStatus === "done" && endedWithError) {
+    // A second poll must not mark an in-flight recovery failed before its receipt is saved.
+    if (JOB_CHANGES.has(sessionId) && job.status === "running" && !job.cancel_pending) return enrichJob(job, scope);
     const lastTransientErr = [...sinceLastUser].reverse().find((e) => isTransientSessionError(e));
     const resumesInUserTurn = events
       .slice(Math.max(0, lastRealUser))
       .filter((e) => e.type === "user.message" && textOfContent(e.content).startsWith(AUTO_RESUME_PREFIX)).length;
     if (
+      allowAutoResume && job.status === "running" && !job.cancel_pending &&
+      (!job.last_submit_event_id || currentSubmit) &&
       !deliveredVideoThisTurn &&
       lastTransientErr?.id &&
       !resumedIds.includes(lastTransientErr.id) &&
       resumesInUserTurn < MAX_AUTO_RESUMES_PER_TURN
     ) {
-      AUTO_RESUMING_SESSIONS.add(sessionId);
       try {
-        await sendMessage(
+        autoReceipt = await withJobChange(sessionId, () => sendMessage(
           sessionId,
-          `${AUTO_RESUME_PREFIX}\n上游模型连接刚发生瞬时闪断，请基于当前 /data/work 已有工程与已生成镜头直接从断点继续完成剩余工序并交付成片，无需重复生成已就绪的素材。`
-        );
+          `${AUTO_RESUME_PREFIX}\n上游模型连接刚发生瞬时闪断，请基于当前 /data/work 已有工程与已生成镜头直接从断点继续完成剩余工序并交付成片，无需重复生成已就绪的素材。`,
+          { steer: false }
+        ));
         resumedIds.push(lastTransientErr.id);
         finalStatus = "running";
       } catch {
         // 续跑请求若失败则保留失败态，避免阻塞状态查询
-      } finally {
-        AUTO_RESUMING_SESSIONS.delete(sessionId);
       }
+      const changed = newerJob();
+      if (changed) return changed;
     }
     if (finalStatus === "done" && !deliveredVideoThisTurn) {
       finalStatus = "failed";
@@ -3021,7 +3666,7 @@ async function videoStatus(sessionId, { prefer_cache = false } = {}) {
 
   let failureReason = null;
   const hasAnyDeliveredVideo = artifacts.some((a) => /\.(mp4|mov|webm)$/iu.test(a.filename || ""));
-  if (finalStatus === "done" && !hasAnyDeliveredVideo) {
+  if (finalStatus === "done" && (!hasAnyDeliveredVideo || (job.require_delivery && !deliveredVideoThisTurn))) {
     // 会话已结束（idle）但未交付任何视频文件：提取工具报错或会话错误，避免伪装成「已完成」却无视频
     finalStatus = "failed";
     const sinceTurnStart = lastRealUser >= 0 ? events.slice(lastRealUser + 1) : events;
@@ -3040,12 +3685,30 @@ async function videoStatus(sessionId, { prefer_cache = false } = {}) {
   const activeSeconds = typeof session?.stats?.active_seconds === "number" && Number.isFinite(session.stats.active_seconds)
     ? Math.round(session.stats.active_seconds * 10) / 10
     : (job.active_seconds ?? null);
+  const latestDiskCandidate = findJob(sessionId, scope.profile_key);
+  const latestPrior = findScopedJob(sessionId, scope) ||
+    (canRebindJobAfterCloudVerify(latestDiskCandidate, auth, scope) ? latestDiskCandidate : null) ||
+    job;
+  const mergedDownloads = mergeJobDownloads(job.downloads, latestPrior.downloads);
+  const latestOutTs = Number(latestPrior.output_dir_updated_at) || 0;
+  const initOutTs = Number(job.output_dir_updated_at) || 0;
+  const effectiveOutDir = latestOutTs >= initOutTs
+    ? (latestPrior.output_dir || job.output_dir)
+    : (job.output_dir || latestPrior.output_dir);
+  const effectiveOutTs = Math.max(latestOutTs, initOutTs);
   const nextJob = {
     ...job,
+    ...latestPrior,
     ...scope,
+    downloads: mergedDownloads,
+    ...(effectiveOutDir ? { output_dir: effectiveOutDir } : {}),
+    ...(effectiveOutTs > 0 ? { output_dir_updated_at: effectiveOutTs } : {}),
     auto_resumed_error_ids: resumedIds,
+    ...(autoReceipt ? { last_submit_at: new Date().toISOString(), last_submit_event_id: messageId(autoReceipt) } : {}),
+    cancel_pending: Boolean(job.cancel_pending && finalStatus === "running"),
+    terminated: session?.status === "terminated",
     status: finalStatus,
-    failure_reason: finalStatus === "failed" ? (failureReason || job.failure_reason || null) : null,
+    failure_reason: finalStatus === "failed" ? (failureReason || latestPrior.failure_reason || job.failure_reason || null) : null,
     credits_used: creditsUsed,
     active_seconds: activeSeconds,
     progress,
@@ -3058,34 +3721,46 @@ async function videoStatus(sessionId, { prefer_cache = false } = {}) {
     nextJob.transcript.push({ id: `err_summary_${sessionId}`, kind: "error", text: nextJob.failure_reason });
   }
   const saved = upsertJob(nextJob, scope.profile_key);
-  return enrichJob(saved);
+  return enrichJob(saved, scope);
 }
 
 async function waitForSessionIdle(sessionId, maxWaitMs = 4200) {
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
-    const s = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: 6000 }).catch(() => null);
+    const s = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: Math.max(1, Math.min(6000, deadline - Date.now())) }).catch(() => null);
     const st = String(s?.status || "").toLowerCase();
     if (st === "idle" || st === "terminated" || st === "completed" || st === "failed") return s;
-    await new Promise((r) => setTimeout(r, 380));
+    await new Promise((r) => setTimeout(r, Math.min(380, deadline - Date.now())));
   }
   return null;
 }
 
-async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [], rawSkills = undefined, requestedVideoModel = undefined, { interrupt = false, resolution: requestedResolution = undefined } = {}) {
+async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [], rawSkills = undefined, requestedVideoModel = undefined, { interrupt = false, resumeOnly = false, resolution: requestedResolution = undefined } = {}) {
   await ensureMediaServer();
   const nextModel = requestedModel ? normalizeModelId(requestedModel) : "";
   const nextVideoModel = requestedVideoModel !== undefined && requestedVideoModel !== "" ? normalizeVideoGenModel(requestedVideoModel) : "";
   const nextResolution = requestedResolution !== undefined && requestedResolution !== "" ? normalizeResolution(requestedResolution) : "";
-  const resolvedSkills = Array.isArray(rawSkills) ? await resolveSessionSkills(rawSkills) : null;
+  if (resumeOnly && interrupt) throw new AppError("video/bad-request", "继续生成不能同时打断任务");
   if (!resolveAuth()) {
+    if (resumeOnly && demo.status(sessionId).status === "running") throw new AppError("video/not-ready", "任务仍在运行");
+    const resolvedSkills = Array.isArray(rawSkills) ? await resolveSessionSkills(rawSkills) : null;
     const demoNames = new Set();
     (rawAssets || []).slice(0, 24).forEach((raw) => cleanMountFilename(resolveLocalAssetPath(raw), demoNames));
     return enrichJob(demo.revise(sessionId, instruction, nextModel, resolvedSkills, nextVideoModel, { interrupt, resolution: nextResolution }));
   }
-  const activeScope = authScopeMeta(await resolvedAuth());
-  const job = findJob(sessionId, activeScope.profile_key);
-  let liveSession = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: 10000 }).catch(() => null);
+  const activeAuth = await resolvedAuth();
+  const activeScope = authScopeMeta(activeAuth);
+  let job = findScopedJob(sessionId, activeScope);
+  let liveSession = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: 10000 }).catch((err) => {
+    if (resumeOnly) throw err;
+    return null;
+  });
+  if (!job && liveSession) {
+    const diskCandidate = findJob(sessionId, activeScope.profile_key);
+    if (canRebindJobAfterCloudVerify(diskCandidate, activeAuth, activeScope)) {
+      job = diskCandidate;
+    }
+  }
   let liveStatus = String(liveSession?.status || "").toLowerCase();
   // 若用户刚点击「终止」，后端 VideoGen 任务可能仍处于 cancelling 收敛窗口（CancelRecovery ~5-10s），先等待落稳为 idle 再下发新指令
   if (liveStatus === "cancelling" || liveStatus === "canceling") {
@@ -3094,6 +3769,10 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
       liveSession = settledCancel;
       liveStatus = String(liveSession?.status || "").toLowerCase();
     }
+  }
+  if (resumeOnly && liveStatus === "terminated") throw new AppError("video/terminated", "该会话已关闭，请打开新草稿");
+  if (job?.cancel_pending || (resumeOnly && liveStatus !== "idle")) {
+    throw new AppError("video/not-ready", "当前会话尚未确认可继续，请刷新状态后重试");
   }
   const wasRunning = liveStatus === "running" || liveStatus === "rescheduling" || (!liveStatus && job?.status === "running");
   let didInterrupt = Boolean(interrupt && wasRunning);
@@ -3105,28 +3784,44 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     if (settled) liveSession = settled;
   }
 
+  const resolvedSkills = Array.isArray(rawSkills) ? await resolveSessionSkills(rawSkills) : null;
   const prevModel = job?.spec?.model || DEFAULT_MODEL;
   const prevVideoModel = job?.spec?.video_model || "auto";
   const agentPatch = {};
   if (nextModel && nextModel !== prevModel) agentPatch.model = nextModel;
   if (nextVideoModel && nextVideoModel !== prevVideoModel) agentPatch.tools = buildAgentToolset(nextVideoModel);
   if (resolvedSkills) agentPatch.skills = resolvedSkills.bindings;
-  if (Object.keys(agentPatch).length) {
-    try {
-      await applySessionAgentPatch(sessionId, agentPatch);
-    } catch (patchErr) {
-      if (!isSteering) throw patchErr;
-    }
-  }
-
   const baseJob = job || { session_id: sessionId, title: sessionId, artifacts: [], downloads: [] };
   const prevNames = Array.isArray(baseJob.spec?.mounted_names) ? baseJob.spec.mounted_names : [];
   const existingNames = (rawAssets && rawAssets.length) ? await fetchExistingSessionMountNames(sessionId, prevNames, liveSession) : prevNames;
-  const mounted = await uploadAssets(rawAssets, existingNames);
+  // Resources and events are separate CAS writes. Reuse only previously confirmed
+  // mounts whose content, cloud file id and path still match the same session.
+  const reusable = resumeOnly ? (baseJob.resume_mounts || []).filter((m) =>
+    liveSession.resources?.some?.((r) => r.file_id === m.file_id && r.mount_path === m.mount_path)) : null;
+  const mounted = await uploadAssets(rawAssets, existingNames, reusable);
   const usedSet = new Set([...existingNames, ...mounted.map((m) => m.filename)]);
-  for (const m of mounted) {
-    await attachSessionFileWithRetry(sessionId, m, usedSet);
+  if (resumeOnly && (mounted.length || resolvedSkills)) {
+    // Uploading large inputs may take minutes. Check again before changing the session.
+    const latest = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: 10000 });
+    if (latest?.status !== "idle") throw new AppError("video/not-ready", "会话状态已变化，请刷新后重试");
   }
+  const confirmed = [];
+  const partialFailure = (err) => {
+    if (!resumeOnly || (!confirmed.length && !Object.keys(agentPatch).length)) return err;
+    const current = findScopedJob(sessionId, activeScope) || baseJob;
+    if (confirmed.length) upsertJob({ ...current, ...activeScope, resume_mounts: confirmed }, activeScope.profile_key);
+    return new AppError(err.code || "video/revise", err.message + "（部分配置或素材可能已生效，请先核对原工程）");
+  };
+  try {
+    for (const m of mounted) {
+      if (!reusable?.includes(m)) await attachSessionFileWithRetry(sessionId, m, usedSet);
+      confirmed.push(m);
+    }
+    if (Object.keys(agentPatch).length) {
+      try { await applySessionAgentPatch(sessionId, agentPatch); }
+      catch (err) { if (!isSteering) throw err; }
+    }
+  } catch (err) { throw partialFailure(err); }
   const assetSection = mounted.length
     ? `\n\n## 新增本地素材（已挂载至沙箱，可直接读取剪辑/抽帧/混流）\n${mounted.map((m) => `- ${m.mount_path}（${m.filename}）`).join("\n")}`
     : "";
@@ -3147,14 +3842,15 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     ? buildPivotText()
     : (isSteering
       ? `插话补充：\n${instruction.trim()}${resSection}${assetSection}${skillSection}\n\n当前任务正在制作中，请保留已就绪的进度与素材，立即按以上插话补充调整后续镜头、剪辑或画面细节并完成交付（无需废弃已完成工作重头返工）。`
-      : (!hasExistingVideo
+      : (resumeOnly || !hasExistingVideo
         ? `继续完成视频制作：\n${instruction.trim()}${resSection}${assetSection}${skillSection}\n\n上一轮任务已终止或未完成成片交付。请检查 /data/work 中已有可用的工程与素材（避免重复耗时生成已完好的文件），按以上要求补齐缺失镜头并用 -movflags +faststart 渲染交付 MP4、封面图与 <slug>-workbench.json。`
         : `修改意见：\n${instruction.trim()}${resSection}${assetSection}${skillSection}\n\n在现有工程上修改剪辑/序列帧/合成，同步更新 <slug>-workbench.json，用 -movflags +faststart 重新渲染，并交付带新版本后缀（-v2/-v3）的 MP4 和封面。`));
 
   let sendRes = null;
   try {
-    sendRes = await sendMessage(sessionId, messageText, { steer: true });
+    sendRes = await sendMessage(sessionId, messageText, { steer: !resumeOnly });
   } catch (err) {
+    if (resumeOnly) throw partialFailure(err); // No interrupt or fallback to steering.
     const msg = String(err?.message || "");
     // 若当前空间/账号未命中 session_interjection 灰度，或上一轮 cancelling 尚未彻底释放槽位导致返回 409，自动等待/终止后重试一次
     if (/HTTP 409|conflict|cancel or wait/iu.test(msg) && !/tool confirmation|custom tool result/iu.test(msg)) {
@@ -3187,9 +3883,13 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
 
   const mergedNames = [...new Set([...prevNames, ...mounted.map((m) => m.filename)])];
   const liveCredits = extractSessionCredits(liveSession, [], baseJob.credits_used);
+  const latestScoped = findScopedJob(sessionId, activeScope);
+  const latestBase = latestScoped || baseJob;
   const updated = upsertJob({
     ...baseJob,
+    ...latestBase,
     ...activeScope,
+    downloads: mergeJobDownloads(baseJob.downloads, latestBase.downloads),
     ...(liveCredits !== null ? { credits_used: liveCredits } : {}),
     transcript: [...prevTranscript, optimisticEntry].slice(-150),
     spec: {
@@ -3204,25 +3904,89 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     last_submit_at: nowIso,
     last_submit_event_id: receipt?.id || null,
     cancel_requested_at: null,
+    cancel_pending: false,
+    terminated: false,
+    require_delivery: resumeOnly || (isSteering && Boolean(baseJob.require_delivery)),
+    resume_mounts: [],
     failure_reason: null,
     revisions: isSteering ? (job?.revisions || 0) : (job?.revisions || 0) + 1
   }, activeScope.profile_key);
-  return enrichJob(updated);
+  return enrichJob(updated, activeScope);
 }
 
-async function downloadVideo(sessionId, { dir, only_video = false, background = false, wait_ms = 12000 } = {}) {
+async function presignVideoArtifact(sessionId, fileId) {
+  await ensureMediaServer();
+  if (!resolveAuth()) {
+    throw new AppError("video/demo-no-presign", "演示模式无需刷新云端流媒体签名");
+  }
+  const auth = await resolvedAuth();
+  const scope = authScopeMeta(auth);
+  let job = findScopedJob(sessionId, scope);
+  let art = (job?.artifacts || []).find((a) => a.file_id === fileId);
+  if (!art) {
+    job = await videoStatus(sessionId);
+    art = (job?.artifacts || []).find((a) => a.file_id === fileId);
+  }
+  if (!art) {
+    throw new AppError("video/no-artifact", "当前任务中找不到指定产物文件");
+  }
+  const localPath = findLocalFile(sessionId, fileId, art.filename, job);
+  if (!localPath) {
+    // Refresh server-side presigned URL cache while keeping external OSS origins out of iframe CSP.
+    await getPresignedUrl(fileId, true, { scope });
+  }
+  const baseMediaUrl = mediaUrlFor(sessionId, art, scope);
+  if (!baseMediaUrl) {
+    throw new AppError("video/download", "本地媒体代理未就绪");
+  }
+  const url = `${baseMediaUrl}${baseMediaUrl.includes("?") ? "&" : "?"}retry=${Date.now()}`;
+  return { session_id: sessionId, file_id: fileId, filename: art.filename, url };
+}
+
+async function downloadVideo(
+  sessionId,
+  { dir, file_id, only_video = false, background = false, force_retry = false, wait_ms = 12000 } = {}
+) {
   await ensureMediaServer();
   if (!resolveAuth()) return demo.download(sessionId);
-  const job = await videoStatus(sessionId);
-  const targets = (job.artifacts || []).filter((a) => !only_video || /\.(mp4|mov|webm|png|jpg|jpeg|gif)$/iu.test(a.filename));
+  const auth = await resolvedAuth();
+  const scope = authScopeMeta(auth);
+  const cached = findScopedJob(sessionId, scope);
+  // Only single-file saves may reuse an identity-verified cached job; "Save All" (!file_id)
+  // always refreshes from cloud so newly delivered artifacts (e.g. v2/v3) are never missed.
+  const canUseCache = Boolean(
+    file_id &&
+    cached &&
+    cached.status !== "running" &&
+    Array.isArray(cached.artifacts) &&
+    cached.artifacts.some((a) => a.file_id === file_id)
+  );
+  const job = canUseCache ? enrichJob(cached, scope) : await videoStatus(sessionId);
+  const targets = (job.artifacts || []).filter((a) => (
+    file_id
+      ? a.file_id === file_id
+      : (!only_video || /\.(mp4|mov|webm|png|jpg|jpeg|gif)$/iu.test(a.filename))
+  ));
+  targets.sort((a, b) => Number(b.kind === "video") - Number(a.kind === "video"));
+  if (file_id && !targets.length) {
+    throw new AppError("video/no-artifact", "当前任务中找不到指定文件");
+  }
   if (!targets.length) {
     throw new AppError("video/no-artifact", job.status === "running" ? "视频还在生成，暂时没有可下载的文件" : "这个任务没有交付任何文件");
   }
-  const base = defaultJobDir(sessionId, dir);
-  const tasks = targets.map((a) => startArtifactDownload(sessionId, a, base));
+  const customDirSpecified = Boolean(typeof dir === "string" && dir.trim());
+  const base = defaultJobDir(sessionId, customDirSpecified ? dir.trim() : undefined, job);
+  // Pre-validate the entire batch for directory conflicts and path ownership BEFORE starting any task.
+  const plans = planArtifactDownloads(sessionId, job, targets, base, {
+    forceRetry: Boolean(force_retry),
+    customDirSpecified
+  });
+  const updateOutputDir = !file_id;
+  const tasks = plans.map((plan) =>
+    executePlannedArtifactDownload(sessionId, plan, base, { scope, updateOutputDir })
+  );
 
   if (!background) {
-    // 最多等待 wait_ms（默认 12 秒，远低于宿主 60s 超时），小文件同步返回，超大文件自动转后台继续下载
     let waitTimer;
     await Promise.race([
       Promise.allSettled(tasks.map((t) => t.promise)),
@@ -3233,14 +3997,19 @@ async function downloadVideo(sessionId, { dir, only_video = false, background = 
     ]).finally(() => clearTimeout(waitTimer));
   }
 
-  const refreshed = enrichJob(findJob(sessionId) || job);
-  const saved = (refreshed.downloads || []).filter((d) => existsSync(d.path));
-  const stillRunning = tasks.some((t) => t.status === "downloading");
+  const refreshed = enrichJob(findScopedJob(sessionId, scope) || job, scope);
+  const saved = tasks
+    .filter((t) => t.status === "done")
+    .map((t) => ({ file_id: t.file_id, filename: t.filename, path: t.path, size: t.downloaded_bytes }));
+  const failed = tasks
+    .filter((t) => t.status === "error")
+    .map((t) => ({ file_id: t.file_id, filename: t.filename, error: t.error }));
   const mp4s = saved.filter((s) => /\.mp4$/iu.test(s.filename));
   const latest = mp4s[mp4s.length - 1];
   return {
     job: refreshed,
-    status: stillRunning ? "downloading" : "done",
+    status: downloadStatus(tasks),
+    failed,
     saved,
     dir: base,
     latest: latest?.path || null
@@ -3253,17 +4022,25 @@ function isWithinDir(targetPath, rootDir) {
   return rel === root || rel.startsWith(root + sep);
 }
 
-function allowedLocalRoots() {
-  const roots = [resolve(DEFAULT_OUT_DIR)];
-  for (const j of loadState().jobs) {
-    if (j?.output_dir) roots.push(resolve(j.output_dir));
+function revealAuthzForScopedJob(job, fileId = "") {
+  const allowedDirs = [resolve(DEFAULT_OUT_DIR)];
+  const allowedExactFiles = new Set();
+  if (job?.output_dir) allowedDirs.push(resolve(job.output_dir));
+  const validArtifactIds = new Set((job?.artifacts || []).map((a) => a.file_id).filter(Boolean));
+  for (const dl of job?.downloads || []) {
+    if (!dl?.path || !dl?.file_id) continue;
+    if (fileId && dl.file_id !== fileId) continue;
+    if (validArtifactIds.size > 0 && !validArtifactIds.has(dl.file_id)) continue;
+    allowedExactFiles.add(resolve(dl.path));
   }
-  return roots;
+  return { allowedDirs, allowedExactFiles };
 }
 
-function revealInOs(targetPath, selectFile = false) {
+function revealInOs(targetPath, selectFile = false, authz = null) {
   const abs = resolve(targetPath);
-  if (!allowedLocalRoots().some((root) => isWithinDir(abs, root))) {
+  const allowedDirs = authz?.allowedDirs || [resolve(DEFAULT_OUT_DIR)];
+  const exactFileAllowed = Boolean(selectFile && authz?.allowedExactFiles?.has(abs));
+  if (!exactFileAllowed && !allowedDirs.some((root) => isWithinDir(abs, root))) {
     throw new AppError("video/forbidden-path", "仅允许打开 Qoder Video 产物输出目录内的文件或文件夹");
   }
   if (options.noOsOpen || process.env.QODER_VIDEO_NO_OS_OPEN === "1") {
@@ -3292,86 +4069,108 @@ async function openLocalFolder({ session_id, file_id } = {}) {
 
   if (!sid || !resolveAuth()) {
     mkdirSync(DEFAULT_OUT_DIR, { recursive: true });
-    const res = await revealInOs(DEFAULT_OUT_DIR, false);
+    const res = await revealInOs(DEFAULT_OUT_DIR, false, { allowedDirs: [resolve(DEFAULT_OUT_DIR)] });
     return { ...res, demo: !resolveAuth() };
   }
 
-  let job = enrichJob(findJob(sid));
-  if (!job) job = await videoStatus(sid);
+  const localScopes = await resolveLocalAuthScopes();
+  const localMatchedScope = localScopes.find((sc) => Boolean(findScopedJob(sid, sc))) || null;
+  if (localMatchedScope) {
+    const localJob = enrichJob(findScopedJob(sid, localMatchedScope), localMatchedScope);
+    const localAuthz = revealAuthzForScopedJob(localJob, fid);
+    const localJobDir = defaultJobDir(sid, undefined, localJob);
+    const localArtifacts = localJob.artifacts || [];
+    if (fid) {
+      const targetArt = localArtifacts.find((a) => a.file_id === fid);
+      if (targetArt?.local_path && probeLocalFile(targetArt.local_path).status === "complete") {
+        const res = await revealInOs(targetArt.local_path, true, localAuthz);
+        return { ...res, job: localJob };
+      }
+    } else {
+      const savedVideos = localArtifacts.filter((a) => a.kind === "video" && a.local_path && probeLocalFile(a.local_path).status === "complete");
+      if (savedVideos.length) {
+        const latestVid = savedVideos[savedVideos.length - 1];
+        const res = await revealInOs(latestVid.local_path, true, localAuthz);
+        return { ...res, job: localJob };
+      }
+      if (existsSync(localJobDir)) {
+        const res = await revealInOs(localJobDir, false, localAuthz);
+        return { ...res, job: localJob };
+      }
+    }
+  }
 
-  const jobDir = defaultJobDir(sid);
+  const scope = authScopeMeta(await resolvedAuth());
+  let rawScoped = findScopedJob(sid, scope);
+  let job = rawScoped ? enrichJob(rawScoped, scope) : await videoStatus(sid);
+  const authz = revealAuthzForScopedJob(job, fid);
+  const jobDir = defaultJobDir(sid, undefined, job);
   const artifacts = job.artifacts || [];
 
   if (fid) {
     const targetArt = artifacts.find((a) => a.file_id === fid);
-    if (targetArt?.local_path && existsSync(targetArt.local_path)) {
-      const res = await revealInOs(targetArt.local_path, true);
+    if (targetArt?.local_path && probeLocalFile(targetArt.local_path).status === "complete") {
+      const res = await revealInOs(targetArt.local_path, true, authz);
       return { ...res, job };
     }
     if (targetArt) {
-      const dl = await downloadVideo(sid, { wait_ms: 12000 });
+      const dl = await downloadVideo(sid, { file_id: fid, wait_ms: 12000 });
+      if (dl.status === "error") throw new AppError("video/download", dl.failed[0]?.error || "下载失败");
+      const freshAuthz = revealAuthzForScopedJob(dl.job, fid);
       const freshArt = (dl.job?.artifacts || []).find((a) => a.file_id === fid);
-      if (freshArt?.local_path && existsSync(freshArt.local_path)) {
-        const res = await revealInOs(freshArt.local_path, true);
+      if (freshArt?.local_path && probeLocalFile(freshArt.local_path).status === "complete") {
+        const res = await revealInOs(freshArt.local_path, true, freshAuthz);
         return { ...res, job: dl.job };
       }
       mkdirSync(dl.dir || jobDir, { recursive: true });
-      const res = await revealInOs(dl.dir || jobDir, false);
+      const res = await revealInOs(dl.dir || jobDir, false, freshAuthz);
       return { ...res, downloading: dl.status === "downloading", job: dl.job };
     }
   }
 
-  const savedVideos = artifacts.filter((a) => a.kind === "video" && a.local_path && existsSync(a.local_path));
+  const savedVideos = artifacts.filter((a) => a.kind === "video" && a.local_path && probeLocalFile(a.local_path).status === "complete");
   if (savedVideos.length) {
     const latestVid = savedVideos[savedVideos.length - 1];
-    const res = await revealInOs(latestVid.local_path, true);
+    const res = await revealInOs(latestVid.local_path, true, authz);
     return { ...res, job };
   }
   if (existsSync(jobDir)) {
-    const res = await revealInOs(jobDir, false);
+    const res = await revealInOs(jobDir, false, authz);
     return { ...res, job };
   }
   if (artifacts.length) {
     const dl = await downloadVideo(sid, { background: true });
+    const freshAuthz = revealAuthzForScopedJob(dl.job);
     mkdirSync(dl.dir || jobDir, { recursive: true });
-    const res = await revealInOs(dl.dir || jobDir, false);
+    const res = await revealInOs(dl.dir || jobDir, false, freshAuthz);
     return { ...res, downloading: true, job: dl.job };
   }
   mkdirSync(DEFAULT_OUT_DIR, { recursive: true });
-  const res = await revealInOs(DEFAULT_OUT_DIR, false);
+  const res = await revealInOs(DEFAULT_OUT_DIR, false, authz);
   return { ...res, job };
 }
 
 async function cancelVideo(sessionId, { archive = false } = {}) {
   await ensureMediaServer();
   if (!resolveAuth()) return enrichJob(demo.cancel(sessionId, archive));
-  const activeScope = authScopeMeta(await resolvedAuth());
+  const activeAuth = await resolvedAuth();
+  const activeScope = authScopeMeta(activeAuth);
   if (archive) {
     try { await api(`/sessions/${encodeURIComponent(sessionId)}/cancel`, { method: "POST" }); } catch { /* ignore */ }
     await waitForSessionIdle(sessionId, 1800).catch(() => null);
-    try { await api(`/sessions/${encodeURIComponent(sessionId)}/archive`, { method: "POST" }); } catch { /* ignore */ }
+    await api(`/sessions/${encodeURIComponent(sessionId)}/archive`, { method: "POST" });
     removeJob(sessionId, activeScope.profile_key);
     return { session_id: sessionId, status: "archived", archived: true };
   }
   await api(`/sessions/${encodeURIComponent(sessionId)}/cancel`, { method: "POST" });
-  await waitForSessionIdle(sessionId, 2600).catch(() => null);
-  const existing = findJob(sessionId, activeScope.profile_key) || { session_id: sessionId };
-  const cancelledTr = Array.isArray(existing.transcript)
-    ? existing.transcript.map((it) => {
-        if (it && it.kind === "tool" && !it.done) {
-          return { ...it, done: true, interrupted: true, output: it.output || "已按用户请求终止该步骤" };
-        }
-        return it;
-      })
-    : [];
-  return enrichJob(upsertJob({
-    ...existing,
-    ...activeScope,
-    transcript: cancelledTr,
-    active_activity: null,
-    status: "cancelled",
-    cancel_requested_at: new Date().toISOString()
-  }, activeScope.profile_key));
+  const existing = findScopedJob(sessionId, activeScope);
+  if (existing) {
+    upsertJob({ ...existing, cancel_requested_at: new Date().toISOString(), cancel_pending: true }, activeScope.profile_key);
+  }
+  const settled = await waitForSessionIdle(sessionId, 8500);
+  if (!settled) throw new AppError("video/cancel-pending", "终止请求已发送，尚未确认停止，正在刷新状态");
+  // A successful cancel may also mean the turn had already finished naturally.
+  return videoStatus(sessionId);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3379,7 +4178,8 @@ async function cancelVideo(sessionId, { archive = false } = {}) {
 /* ------------------------------------------------------------------ */
 
 function workbenchFilePath(sessionId, profileKey = "") {
-  const slug = String(activeStorageProfileKey(profileKey) || "global:prod").replace(/[^a-z0-9_-]/giu, "-");
+  const pk = activeStorageProfileKey(profileKey);
+  const slug = profileStorageSlug(pk || "global:prod");
   return join(WORKBENCH_DIR, slug, `${safeName(sessionId)}.json`);
 }
 
@@ -3390,7 +4190,7 @@ function legacyWorkbenchFilePath(sessionId) {
 function synthesizeDefaultWorkbench(job) {
   const sp = job?.spec || {};
   const fps = Number(sp.fps) || 30;
-  const durSec = Math.max(4, Number(sp.duration_seconds) || 12);
+  const durSec = Math.max(4, Number(sp.duration_seconds) || DEFAULT_DURATION_SECONDS);
   const totalFrames = Math.round(durSec * fps);
   const aspect = sp.aspect_ratio || "16:9";
   const resolution = RESOLUTION_DIMS[sp.resolution] ? sp.resolution : DEFAULT_RESOLUTION;
@@ -3598,14 +4398,48 @@ function normalizeWorkbenchProject(raw, job) {
   };
 }
 
+function canReuseSavedWorkbench(rawSaved, scope, { isLegacyFlat = false, auth = null } = {}) {
+  if (!rawSaved || typeof rawSaved !== "object" || !Array.isArray(rawSaved.tracks)) return false;
+  if (!scope) return true;
+  const owner = rawSaved._owner;
+  if (owner && typeof owner === "object") {
+    const pseudo = { session_id: rawSaved.session_id || "wb", ...owner };
+    return strictJobMatchesScope(pseudo, scope) || canRebindJobAfterCloudVerify(pseudo, auth, scope);
+  }
+  if (isLegacyFlat && String(scope.profile_key || "").startsWith("vpc:")) {
+    return false;
+  }
+  return true;
+}
+
 async function loadWorkbench(sessionId) {
-  const job = resolveAuth() ? (findJob(sessionId) ? enrichJob(findJob(sessionId)) : await videoStatus(sessionId)) : enrichJob(demo.status(sessionId));
-  const savedFile = workbenchFilePath(sessionId);
-  const saved = readJson(savedFile) || readJson(legacyWorkbenchFilePath(sessionId));
+  await ensureHostEnvHydrated();
+  let job;
+  let auth = null;
+  let scope = null;
+  if (resolveAuth()) {
+    auth = await resolvedAuth();
+    scope = authScopeMeta(auth);
+    const cached = findScopedJob(sessionId, scope);
+    job = cached ? enrichJob(cached, scope) : await videoStatus(sessionId);
+  } else {
+    job = enrichJob(demo.status(sessionId), DEMO_SCOPE);
+  }
+  const savedFile = workbenchFilePath(sessionId, scope ? scope.profile_key : "demo");
+  const profileSaved = readJson(savedFile);
+  let saved = null;
+  if (canReuseSavedWorkbench(profileSaved, scope, { isLegacyFlat: false, auth })) {
+    saved = profileSaved;
+  } else {
+    const legacySaved = readJson(legacyWorkbenchFilePath(sessionId));
+    if (canReuseSavedWorkbench(legacySaved, scope, { isLegacyFlat: true, auth })) {
+      saved = legacySaved;
+    }
+  }
   let project = null;
   let source = "synthesized";
 
-  if (saved && typeof saved === "object" && Array.isArray(saved.tracks)) {
+  if (saved) {
     project = normalizeWorkbenchProject(saved, job);
     source = "local_saved";
   } else {
@@ -3616,7 +4450,7 @@ async function loadWorkbench(sessionId) {
         if (wbArt.local_path && existsSync(wbArt.local_path)) {
           rawWb = readJson(wbArt.local_path);
         } else if (resolveAuth() && wbArt.file_id && !job.demo) {
-          const signed = await getPresignedUrl(wbArt.file_id);
+          const signed = await getPresignedUrl(wbArt.file_id, false, { scope });
           const resp = await fetch(signed);
           if (resp.ok) rawWb = await resp.json();
         }
@@ -3643,12 +4477,20 @@ async function loadWorkbench(sessionId) {
   };
 }
 
-function saveWorkbench(sessionId, rawProject) {
-  const job = resolveAuth() ? findJob(sessionId) : demo.status(sessionId);
+async function saveWorkbench(sessionId, rawProject) {
+  await ensureHostEnvHydrated();
+  let job;
+  let scope = null;
+  if (resolveAuth()) {
+    const auth = await resolvedAuth();
+    scope = authScopeMeta(auth);
+    job = findScopedJob(sessionId, scope) || await videoStatus(sessionId);
+  } else {
+    job = demo.status(sessionId);
+  }
   const normalized = normalizeWorkbenchProject(rawProject, job);
-  const targetFile = workbenchFilePath(sessionId);
-  mkdirSync(dirname(targetFile), { recursive: true });
-  writeFileSync(targetFile, JSON.stringify(normalized, null, 2));
+  const targetFile = workbenchFilePath(sessionId, scope ? scope.profile_key : "demo");
+  writePrivateJson(targetFile, scope ? { ...normalized, _owner: scope } : normalized);
   return { saved: true, project: normalized };
 }
 
@@ -3686,12 +4528,12 @@ function formatWorkbenchExportInstruction(project) {
 }
 
 async function exportWorkbench(sessionId, rawProject, requestedModel) {
-  const { project } = saveWorkbench(sessionId, rawProject);
+  const { project } = await saveWorkbench(sessionId, rawProject);
   mkdirSync(STAGE_DIR, { recursive: true });
   const manifestPath = join(STAGE_DIR, `${randomBytes(6).toString("hex")}_workbench-edited.json`);
   writeFileSync(manifestPath, JSON.stringify(project, null, 2));
   const instruction = formatWorkbenchExportInstruction(project);
-  const job = await reviseVideo(sessionId, instruction, requestedModel, [manifestPath]);
+  const job = await withJobChange(sessionId, () => reviseVideo(sessionId, instruction, requestedModel, [manifestPath]));
   return { job, project };
 }
 
@@ -3720,11 +4562,10 @@ async function openNativeShotcraftWorkbench(sessionId) {
   if (zipArt && !job.demo) {
     let zipLocal = zipArt.local_path;
     if (!zipLocal || !existsSync(zipLocal)) {
-      const task = startArtifactDownload(sessionId, zipArt, defaultJobDir(sessionId));
-      const finished = await task.promise;
-      zipLocal = finished?.path || zipLocal;
+      const dl = await downloadVideo(sessionId, { file_id: zipArt.file_id, wait_ms: 25000 });
+      zipLocal = dl.saved?.[0]?.path || "";
     }
-    const extractDir = join(defaultJobDir(sessionId), "shotcraft-project");
+    const extractDir = join(defaultJobDir(sessionId, undefined, job), "shotcraft-project");
     mkdirSync(extractDir, { recursive: true });
     await new Promise((res, rej) => {
       execFile("unzip", ["-oq", zipLocal, "-d", extractDir], (err) => (err ? rej(err) : res()));
@@ -3758,13 +4599,13 @@ const demo = (() => {
     ["artifact", "launch-cover.png", 420_000],
     ["agent", "（演示）已完成：ImageGen 定妆 + VideoGen 并发双镜生成 + FFmpeg 转场精剪，已交付 launch.mp4 与封面 launch-cover.png。"]
   ];
-  const STEP_MS = Math.max(1, Number(options.demoStepMs) || 950);
+  const STEP_MS = Number(options.demoStepMs) > 0 ? Number(options.demoStepMs) : 950;
   const jobs = new Map();
   const view = (j) => {
     const n = j.cancelledSteps ?? (Math.min(steps.length, Math.floor((Date.now() - j.t0) / STEP_MS) + 1));
     const done = !j.cancelled && n >= steps.length;
     const targetRes = j.job.spec?.resolution || DEFAULT_RESOLUTION;
-    const transcript = [{ id: "u0", kind: "user", text: j.job.prompt, spec: j.job.spec }];
+    const transcript = [{ id: "u0", kind: "user", text: j.job.prompt, at: j.job.created_at || new Date(j.t0).toISOString(), spec: j.job.spec }];
     const pendingDemo = [];
     steps.slice(0, n).forEach((s, i) => {
       const stepStartIso = new Date(j.t0 + i * STEP_MS).toISOString();
@@ -3786,7 +4627,7 @@ const demo = (() => {
           ended_at: stepEndIso
         });
       }
-      if (s[0] === "artifact") transcript.push({ id: `s${i}`, kind: "artifact", file_id: `file_demo_${i}`, filename: s[1], size: s[2] });
+      if (s[0] === "artifact") transcript.push({ id: `s${i}`, kind: "artifact", at: stepEndIso || stepStartIso, file_id: `file_demo_${i}`, filename: s[1], size: s[2] });
     });
     j.revisionTexts.forEach((item, i) => {
       const entry = typeof item === "string" ? { text: item } : item;
@@ -3795,6 +4636,7 @@ const demo = (() => {
         id: `r${i}`,
         kind: "user",
         text: entry.text,
+        at: entry.at || new Date(j.t0).toISOString(),
         steered: Boolean(entry.steered),
         interrupted: Boolean(entry.interrupted),
         interjectionPending: isPend
@@ -3854,6 +4696,7 @@ const demo = (() => {
   return {
     create(args) {
       const id = `sess_demo_${Date.now().toString(36)}`;
+      const hasMountedVideo = Array.isArray(args.mounted_names) && args.mounted_names.some((n) => /\.(mp4|mov|mkv|webm)$/iu.test(String(n || "")));
       jobs.set(id, {
         t0: Date.now(),
         revisionTexts: [],
@@ -3862,7 +4705,7 @@ const demo = (() => {
           title: args.title || args.prompt.slice(0, 80),
           prompt: args.prompt,
           spec: {
-            duration_seconds: args.duration_seconds,
+            duration_seconds: parsePromptDuration(args.prompt) || args.duration_seconds || (hasMountedVideo ? undefined : DEFAULT_DURATION_SECONDS),
             aspect_ratio: args.aspect_ratio || "16:9",
             resolution: normalizeResolution(args.resolution),
             fps: Number(args.fps) || 30,
@@ -3899,6 +4742,7 @@ const demo = (() => {
       if (resolvedSkills) j.job.spec = { ...(j.job.spec || {}), skill_ids: resolvedSkills.ids, skill_names: resolvedSkills.names };
       j.revisionTexts.push({
         text: instruction,
+        at: new Date().toISOString(),
         steered: isSteer,
         interrupted: Boolean(wasRunning && interrupt),
         pendingUntil: isSteer ? Date.now() + 2600 : 0
@@ -3928,11 +4772,28 @@ const demo = (() => {
 /* 凭据管理                                                            */
 /* ------------------------------------------------------------------ */
 
-function regionMeta(_info = null, locale = detectHostLocale()) {
-  const region = detectHostRegion();
-  const env = isTestEnv() ? "test" : "prod";
+function regionMeta(_info = null, locale = detectHostLocale(), baseUrl = "") {
+  const vpc = (baseUrl ? vpcMetaFromUrl(baseUrl) : null) || activeVpcConfig();
+  if (vpc) {
+    const vpcDomain = vpc.domainWithPort;
+    return {
+      region: "vpc",
+      is_vpc: true,
+      vpc_domain: vpcDomain,
+      region_domain: vpcDomain,
+      region_label: `VPC · ${vpcDomain}`,
+      env: "prod",
+      is_test_env: false,
+      profile_key: vpc.profileKey
+    };
+  }
+  const pk = baseUrl ? profileKeyFromBaseUrl(baseUrl) : "";
+  const region = pk ? (pk.startsWith("cn:") ? "cn" : "global") : detectHostRegion();
+  const env = pk ? (pk.endsWith(":test") ? "test" : "prod") : (isTestEnv() ? "test" : "prod");
   return {
     region,
+    is_vpc: false,
+    vpc_domain: "",
     region_domain: region === "cn" ? "qoder.cn" : "qoder.com",
     region_label: region === "cn"
       ? T({ zh: "国内版 qoder.cn", en: "China qoder.cn", "zh-HK": "中國內地版 qoder.cn", "ko-KR": "중국판 qoder.cn" }, locale)
@@ -3946,7 +4807,7 @@ function regionMeta(_info = null, locale = detectHostLocale()) {
 async function authStatus(verify = false, locale = detectHostLocale()) {
   await refreshHostAuthCache();
   const auth = resolveAuth();
-  const baseMeta = regionMeta(null, locale);
+  const baseMeta = regionMeta(null, locale, auth?.base_url || "");
   if (!auth) {
     return {
       configured: false,
@@ -3956,21 +4817,10 @@ async function authStatus(verify = false, locale = detectHostLocale()) {
       default_base_url: defaultBaseUrl()
     };
   }
-  const actualPk = profileKeyFromBaseUrl(auth.base_url);
-  const actualRegion = actualPk.startsWith("cn:") ? "cn" : "global";
-  const actualEnv = actualPk.endsWith(":test") ? "test" : "prod";
   const out = {
     configured: true,
     demo: false,
     ...baseMeta,
-    region: actualRegion,
-    region_domain: actualRegion === "cn" ? "qoder.cn" : "qoder.com",
-    region_label: actualRegion === "cn"
-      ? T({ zh: "国内版 qoder.cn", en: "China qoder.cn", "zh-HK": "中國內地版 qoder.cn", "ko-KR": "중국판 qoder.cn" }, locale)
-      : T({ zh: "国际版 qoder.com", en: "Global qoder.com", "zh-HK": "國際版 qoder.com", "ko-KR": "글로벌 qoder.com" }, locale),
-    env: actualEnv,
-    is_test_env: actualEnv === "test",
-    profile_key: actualPk,
     source: auth.source,
     kind: auth.kind,
     base_url: auth.base_url,
@@ -3990,6 +4840,7 @@ async function authStatus(verify = false, locale = detectHostLocale()) {
 }
 
 async function saveCredential({ token, base_url, kind }) {
+  await ensureHostEnvHydrated();
   const value = String(token || "").trim();
   if (!value) throw new AppError("video/bad-request", "token 不能为空");
   const base = trimBase(base_url);
@@ -4007,6 +4858,7 @@ async function saveCredential({ token, base_url, kind }) {
 }
 
 async function clearCredential() {
+  await ensureHostEnvHydrated();
   const existing = readJson(CRED_FILE);
   const key = activeEnvProfileKey();
   if (existing && typeof existing === "object" && existing.profiles && typeof existing.profiles === "object") {
@@ -4122,7 +4974,7 @@ function tools(locale = detectHostLocale()) {
             "VideoGen 비디오 생성 모델: 기본값 video_happywan_prime (HappyWan-Prime) / video_happywan (HappyWan) / video_wan (Wan 3.0) / video_wan_prime (Wan 3.0-Prime) / auto (서버 자동 라우팅)"
           )
         },
-        duration_seconds: { type: "integer", minimum: 3, maximum: 180, description: tr("目标时长（秒）", "Target duration in seconds", "目標時長（秒）", "목표 길이 (초)") },
+        duration_seconds: { type: "integer", minimum: 3, maximum: 180, description: tr("目标时长（秒，未指定时默认 15 秒）", "Target duration in seconds (defaults to 15s when unspecified)", "目標時長（秒，未指定時預設 15 秒）", "목표 길이 (초 · 미지정 시 기본 15초)") },
         aspect_ratio: { type: "string", enum: ["16:9", "9:16", "1:1"], description: tr("画幅，默认 16:9", "Aspect ratio, default 16:9", "畫面比例，預設 16:9", "화면 비율, 기본값 16:9") },
         resolution: {
           type: "string",
@@ -4165,9 +5017,10 @@ function tools(locale = detectHostLocale()) {
       inputSchema: schema({
         session_id: sessionId,
         prefer_cache: { type: "boolean", description: tr("可选：若已完成且本地已有完整轨迹缓存则直接秒回", "Optional: return cached completed transcript immediately if available", "可選：若已完成且本機已有完整軌跡快取則立即返回", "선택: 완료된 작업의 로컬 캐시가 있으면 즉시 반환") },
+        allow_auto_resume: { type: "boolean", description: tr("仅制作中巡检时允许断流续跑，默认只查询", "Allow recovery on active polls only. Defaults to query only.", "僅製作中巡檢時允許斷流續跑，預設僅查詢", "진행 중에만 자동 재개합니다. 기본값은 조회 전용입니다.") },
         locale: optLocale
       }, ["session_id"]),
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: false },
       _meta: both
     },
     {
@@ -4205,6 +5058,7 @@ function tools(locale = detectHostLocale()) {
         },
         assets: { type: "array", maxItems: 24, items: str(tr("新增挂载到 /data/inputs 的本地文件路径", "Additional local file path to mount to /data/inputs", "新增掛載到 /data/inputs 的本機檔案路徑", "/data/inputs에 추가 마운트할 로컬 파일 경로"), 1024), description: tr("可选：改片时追加挂载的新素材", "Optional new media files", "可選：改片時追加掛載的新素材", "선택: 추가로 첨부할 미디어 파일") },
         skills: { type: "array", maxItems: 20, items: str(tr("更新挂载的 Skill ID 列表", "Updated Skill ID list", "更新掛載的 Skill ID 列表", "업데이트할 Skill ID 목록"), 128), description: tr("可选：切换或追加挂载的 Skills", "Optional updated skills", "可選：切換或追加掛載的 Skills", "선택: 전환하거나 추가할 Skills") },
+        resume_only: { type: "boolean", description: tr("只在原会话空闲时继续", "Resume only when idle", "僅在原工作階段閒置時繼續", "유휴 상태에서만 재개") },
         interrupt: { type: "boolean", description: tr("可选：任务正在运行中时若设为 true，则先立即终止当前正在执行的耗时镜头/步骤，再按新要求立即重调（默认 false 为不中断插话 Steer）", "Optional: if true while running, immediately stop the current long-running step and pivot to the new direction", "可選：執行中設為 true 時立即終止目前耗時鏡頭並按新要求轉向重調（預設 false 為不中斷插話 Steer）", "선택: 실행 중 true로 설정 시 현재 단계를 즉시 중단하고 새 방향으로 전환 (기본값 false는 무중단 Steer)") }
       }, ["session_id", "instruction"]),
       _meta: both
@@ -4223,18 +5077,31 @@ function tools(locale = detectHostLocale()) {
       name: "video_download",
       title: tr("下载视频到本地", "Download Video Locally", "下載影片到本機", "비디오 로컬 다운로드"),
       description: tr(
-        "异步流式下载已交付的 MP4 / 封面 / 工程源码到本地（默认 ~/Movies/Qoder Video/<session_id>/），不限制文件大小且不触发超时。",
-        "Stream-download delivered MP4, cover image, and project archive locally (default ~/Movies/Qoder Video/<session_id>/) without size limits or timeouts.",
-        "非同步串流下載已交付的 MP4、封面與專案原始碼到本機（預設 ~/Movies/Qoder Video/<session_id>/），不限檔案大小且不觸發逾時。",
-        "전달된 MP4, 커버 이미지 및 프로젝트 아카이브를 용량 제한이나 타임아웃 없이 로컬(기본값 ~/Movies/Qoder Video/<session_id>/)로 스트리밍 다운로드합니다."
+        "异步流式下载已交付的 MP4 / 封面 / 工程源码到本地（默认 ~/Movies/Qoder Video/<session_id>/），不限制文件大小，遇到网络中断自动校验续传重试。",
+        "Stream-download delivered MP4, cover image, and project archive locally (default ~/Movies/Qoder Video/<session_id>/) with automatic network retries.",
+        "非同步串流下載已交付的 MP4、封面與專案原始碼到本機（預設 ~/Movies/Qoder Video/<session_id>/），不限檔案大小，網路中斷時自動重試。",
+        "전달된 MP4, 커버 이미지 및 프로젝트 아카이브를 네트워크 오류 시 자동으로 재시도하며 로컬(기본값 ~/Movies/Qoder Video/<session_id>/)로 스트리밍 다운로드합니다."
       ),
       inputSchema: schema({
         session_id: sessionId,
+        file_id: str(tr("可选：只保存指定的单个产物 file_id", "Optional: save only this artifact file_id", "可選：只儲存指定產物 file_id", "선택: 지정한 파일만 저장"), 256),
         dir: str(tr("保存目录（绝对路径，可选）", "Optional target directory (absolute path)", "儲存目錄（絕對路徑，可選）", "저장 폴더 (절대 경로, 선택)"), 1024),
         only_video: { type: "boolean", description: tr("仅下载视频和封面图（不含源码 zip）", "Download only video and cover images (skip source zip)", "僅下載影片與封面圖（不含原始碼 zip）", "비디오 및 커버 이미지만 다운로드 (소스 zip 제외)") },
-        background: { type: "boolean", description: tr("立即以后台任务开始下载并返回进度（面板默认开启）", "Run download in background and return progress immediately", "立即以背景任務開始下載並返回進度", "백그라운드에서 다운로드를 시작하고 즉시 진행률 반환") }
+        background: { type: "boolean", description: tr("立即以后台任务开始下载并返回进度（面板默认开启）", "Run download in background and return progress immediately", "立即以背景任務開始下載並返回進度", "백그라운드에서 다운로드를 시작하고 즉시 진행률 반환") },
+        force_retry: { type: "boolean", description: tr("强制中断可能停滞的旧连接并立即重新下载", "Abort any stalled transfer and retry immediately", "強制中斷停滯連線並立即重新下載", "지연된 기존 전송을 중단하고 즉시 다시 다운로드") }
       }, ["session_id"]),
       _meta: both
+    },
+    {
+      name: "video_presign",
+      title: tr("刷新流媒体代理地址", "Refresh Streaming Proxy URL", "重新整理串流代理位址", "스트리밍 프록시 URL 새로고침"),
+      description: tr("刷新服务端云端流签名缓存，并为工作台播放器返回最新本地回环流媒体代理播放地址。", "Refresh the server-side cloud stream signature cache and return a fresh local loopback streaming proxy URL.", "重新整理伺服器端雲端串流簽章快取，並為工作台播放器返回最新本機回環串流代理位址。", "서버 측 클라우드 스트림 서명 캐시를 새로고침하고 플레이어용 최신 로컬 루프백 스트리밍 프록시 URL을 반환합니다."),
+      inputSchema: schema({
+        session_id: sessionId,
+        file_id: str(tr("要播放的产物 file_id", "Artifact file_id to stream", "要播放的產物 file_id", "재생할 결과물 file_id"), 256)
+      }, ["session_id", "file_id"]),
+      annotations: { readOnlyHint: true },
+      _meta: appOnly
     },
     {
       name: "video_open_folder",
@@ -4439,6 +5306,10 @@ function compactJobForStudio(job, { includeCompactTranscript = false } = {}) {
     created_at: job.created_at || null,
     updated_at: job.updated_at || job.created_at || null,
     cancel_requested_at: job.cancel_requested_at || null,
+    last_submit_at: job.last_submit_at || null,
+    cancel_pending: Boolean(job.cancel_pending),
+    terminated: Boolean(job.terminated),
+    prompt_compacted: (job.prompt?.length || 0) > (includeCompactTranscript ? 4000 : 220),
     revisions: job.revisions || 0,
     credits_used: typeof job.credits_used === "number" && Number.isFinite(job.credits_used) ? job.credits_used : null,
     active_seconds: typeof job.active_seconds === "number" && Number.isFinite(job.active_seconds) ? job.active_seconds : null,
@@ -4455,64 +5326,88 @@ function compactJobForStudio(job, { includeCompactTranscript = false } = {}) {
 }
 
 function jobMatchesAuthScope(job, scope) {
-  if (!job || !job.session_id) return false;
-  if (job.profile_key && job.profile_key !== scope.profile_key) return false;
-  if (job.base_url && trimBase(job.base_url) !== scope.base_url) return false;
-  const jobBiz = typeof job.workspace_biz === "string" ? job.workspace_biz : "";
-  if (jobBiz !== scope.workspace_biz) return false;
-  if (
-    job.account_scope &&
-    scope.account_scope &&
-    job.account_scope !== "sdk:default" &&
-    scope.account_scope !== "sdk:default" &&
-    job.account_scope !== scope.account_scope
-  ) {
-    return false;
-  }
-  return true;
+  return strictJobMatchesScope(job, scope);
 }
 
 async function reconcileLegacyJobsForScope(auth) {
   if (!auth || auth.demo || auth.configured === false) return;
-  if (!existsSync(LEGACY_STATE_FILE)) return;
-  const legacy = readJson(LEGACY_STATE_FILE);
-  const legacyJobs = Array.isArray(legacy?.jobs) ? legacy.jobs : [];
-  if (!legacyJobs.length) return;
-
   const scope = authScopeMeta(auth);
-  const scopeCheckKey = `${scope.base_url}|${scope.account_scope || "default"}|${scope.workspace_biz || "default"}`;
+  if (!hasConcreteAccountScope(scope.account_scope)) return;
+
+  const scopeCheckKey = `${scope.base_url}|${scope.account_scope}|${scope.workspace_biz || "default"}`;
   const state = loadState(scope.profile_key);
   const existingIds = new Set(state.jobs.map((j) => j.session_id));
   const checkedIds = new Set(Array.isArray(state.legacy_checked?.[scopeCheckKey]) ? state.legacy_checked[scopeCheckKey] : []);
 
   const untaggedCandidates = [];
+  const inPlaceUnverifiedIndices = [];
   let changed = false;
 
-  for (const rawJob of legacyJobs) {
-    if (!rawJob?.session_id || existingIds.has(rawJob.session_id) || checkedIds.has(rawJob.session_id)) continue;
-    // 若旧记录自身已带明确区域/网关标记，直接按标记归属判断，不发网络请求
-    if (rawJob.profile_key || rawJob.base_url) {
-      checkedIds.add(rawJob.session_id);
-      changed = true;
-      if (jobMatchesAuthScope(rawJob, scope)) {
-        state.jobs.push({ ...rawJob, ...scope });
-        existingIds.add(rawJob.session_id);
+  // Reconcile any pre-upgrade jobs or rotated empty-userId SDK token jobs in state-*.json via cloud ownership verification
+  state.jobs.forEach((j, idx) => {
+    if (!j?.session_id) return;
+    const needsCloudRebind =
+      !hasConcreteAccountScope(j.account_scope) ||
+      (auth.kind === "sdk" && isEphemeralSdkTokenScope(j.account_scope) && j.account_scope !== scope.account_scope);
+    if (!needsCloudRebind) return;
+    if (j.base_url && trimBase(j.base_url) !== scope.base_url) return;
+    const jobBiz = typeof j.workspace_biz === "string" ? j.workspace_biz : "";
+    if (jobBiz === scope.workspace_biz && !checkedIds.has(`state:${j.session_id}`)) {
+      inPlaceUnverifiedIndices.push(idx);
+    }
+  });
+
+  if (existsSync(LEGACY_STATE_FILE)) {
+    const legacy = readJson(LEGACY_STATE_FILE);
+    const legacyJobs = Array.isArray(legacy?.jobs) ? legacy.jobs : [];
+    for (const rawJob of legacyJobs) {
+      if (!rawJob?.session_id || existingIds.has(rawJob.session_id) || checkedIds.has(rawJob.session_id)) continue;
+      const hasStableTag = hasConcreteAccountScope(rawJob.account_scope) && !isEphemeralSdkTokenScope(rawJob.account_scope);
+      if (hasStableTag && (rawJob.profile_key || rawJob.base_url)) {
+        checkedIds.add(rawJob.session_id);
+        changed = true;
+        if (strictJobMatchesScope(rawJob, scope)) {
+          state.jobs.push({ ...rawJob, ...scope });
+          existingIds.add(rawJob.session_id);
+        }
+        continue;
       }
-      continue;
+      if (!rawJob.profile_key && !rawJob.base_url && String(scope.profile_key || "").startsWith("vpc:")) {
+        checkedIds.add(rawJob.session_id);
+        changed = true;
+        continue;
+      }
+      if (rawJob.profile_key && rawJob.profile_key !== scope.profile_key) {
+        checkedIds.add(rawJob.session_id);
+        changed = true;
+        continue;
+      }
+      if (rawJob.base_url && trimBase(rawJob.base_url) !== scope.base_url) {
+        checkedIds.add(rawJob.session_id);
+        changed = true;
+        continue;
+      }
+      const legacyBiz = typeof rawJob.workspace_biz === "string" ? rawJob.workspace_biz : "";
+      if (legacyBiz !== scope.workspace_biz) {
+        checkedIds.add(rawJob.session_id);
+        changed = true;
+        continue;
+      }
+      untaggedCandidates.push(rawJob);
     }
-    const legacyBiz = typeof rawJob.workspace_biz === "string" ? rawJob.workspace_biz : "";
-    if (legacyBiz !== scope.workspace_biz) {
-      checkedIds.add(rawJob.session_id);
-      changed = true;
-      continue;
-    }
-    untaggedCandidates.push(rawJob);
   }
 
-  if (untaggedCandidates.length > 0) {
+  if (untaggedCandidates.length > 0 || inPlaceUnverifiedIndices.length > 0) {
     try {
       const cloudSessions = await listAll("/sessions", 500);
       const ownedSessionIds = new Set(cloudSessions.map((s) => s?.id).filter(Boolean));
+      for (const idx of inPlaceUnverifiedIndices) {
+        const j = state.jobs[idx];
+        checkedIds.add(`state:${j.session_id}`);
+        if (ownedSessionIds.has(j.session_id)) {
+          state.jobs[idx] = { ...j, ...scope };
+        }
+      }
       for (const cand of untaggedCandidates) {
         checkedIds.add(cand.session_id);
         if (ownedSessionIds.has(cand.session_id) && !existingIds.has(cand.session_id)) {
@@ -4549,7 +5444,9 @@ async function hydrateRecentJobCredits(auth) {
     if (!list.length) return;
     const byId = new Map(list.map((s) => [s?.id, s]));
     let changed = false;
-    for (const j of state.jobs) {
+    const latest = loadState(scope.profile_key);
+    for (const j of latest.jobs) {
+      if (!jobMatchesAuthScope(j, scope)) continue;
       const remote = byId.get(j?.session_id);
       if (!remote) continue;
       const c = extractSessionCredits(remote, [], j.credits_used);
@@ -4565,17 +5462,19 @@ async function hydrateRecentJobCredits(auth) {
         }
       }
     }
-    if (changed) saveState(state, scope.profile_key);
+    if (changed) saveState(latest, scope.profile_key);
   } catch {
     // 批量积分补齐为最佳努力，超时不阻塞工作台启动
   }
 }
 
-function currentWorkspaceJobs(auth) {
-  const scope = authScopeMeta(auth);
+function currentWorkspaceJobs(realAuth) {
+  if (!realAuth) return [];
+  const scope = authScopeMeta(realAuth);
+  if (!hasConcreteAccountScope(scope.account_scope)) return [];
   return loadState(scope.profile_key).jobs
-    .filter((j) => jobMatchesAuthScope(j, scope))
-    .map(enrichJob);
+    .filter((j) => strictJobMatchesScope(j, scope))
+    .map((j) => enrichJob(j, scope));
 }
 
 async function callTool(name, args = {}) {
@@ -4586,11 +5485,12 @@ async function callTool(name, args = {}) {
     case "open_video_studio": {
       
       const [auth, catalog, skillCatalog] = await Promise.all([authStatus(false, locale), listModels(), listSkills(false, locale)]);
-      if (!auth.demo && auth.configured) {
-        await reconcileLegacyJobsForScope(auth);
-        await hydrateRecentJobCredits(auth);
+      const realAuth = (!auth.demo && auth.configured) ? await resolvedAuth().catch(() => null) : null;
+      if (realAuth) {
+        await reconcileLegacyJobsForScope(realAuth);
+        await hydrateRecentJobCredits(realAuth);
       }
-      const allJobs = auth.demo ? demo.list().map(enrichJob) : currentWorkspaceJobs(auth);
+      const allJobs = (auth.demo || !realAuth) ? demo.list().map((j) => enrichJob(j, DEMO_SCOPE)) : currentWorkspaceJobs(realAuth);
       const requestedSid = typeof args.session_id === "string" ? args.session_id.trim() : "";
       const activeJob = (requestedSid && allJobs.find((j) => j.session_id === requestedSid)) || allJobs[0] || null;
       const activeSid = activeJob ? activeJob.session_id : (requestedSid || null);
@@ -4641,7 +5541,7 @@ async function callTool(name, args = {}) {
       ));
     }
     case "video_status": {
-      const job = await videoStatus(need(args, "session_id"), { prefer_cache: args.prefer_cache === true });
+      const job = await videoStatus(need(args, "session_id"), { prefer_cache: args.prefer_cache === true, allowAutoResume: args.allow_auto_resume === true });
       return success(job, jobText(job, locale));
     }
     case "video_revise": {
@@ -4650,7 +5550,11 @@ async function callTool(name, args = {}) {
         : (Array.isArray(args.assets) && args.assets.length
           ? tr("请将新上传的素材自然融入当前视频工程。", "Naturally incorporate the newly attached media assets into the current video project.", "請將新上傳的素材自然融入目前影片專案。", "새로 첨부한 미디어 파일을 현재 비디오 프로젝트에 자연스럽게 반영해 주세요.")
           : need(args, "instruction"));
-      const job = await reviseVideo(need(args, "session_id"), instr, args.model, args.assets, args.skills, args.video_model, { interrupt: args.interrupt === true, resolution: args.resolution });
+      const sid = need(args, "session_id");
+      const job = await withJobChange(sid, () => reviseVideo(sid, instr, args.model, args.assets, args.skills, args.video_model, {
+        resumeOnly: args.resume_only === true, interrupt: args.interrupt === true, resolution: args.resolution
+      }));
+      if (args.resume_only === true) return success(job, tr("已在原工程继续生成。", "Resumed the original project.", "已在原專案繼續產生。", "기존 프로젝트에서 생성을 재개했습니다."));
       return success(job, args.interrupt
         ? tr(`已终止上一轮步骤并按新要求重调任务 ${job.session_id}。`, `Interrupted previous step and pivoted job ${job.session_id} to the new direction.`, `已終止上一輪步驟並按新要求重調任務 ${job.session_id}。`, `이전 단계를 중단하고 새 요구사항으로 작업 ${job.session_id}을(를) 전환했습니다.`)
         : tr(`已将插话补充/修改意见发送给任务 ${job.session_id}，云端正在继续处理。`, `Sent steering/revision instruction to job ${job.session_id}; cloud rendering is continuing.`, `已將插話補充/修改意見傳送至任務 ${job.session_id}，雲端正在繼續處理。`, `작업 ${job.session_id}에 실시간 지시/수정 요청을 전송했으며 클라우드 렌더링이 계속 진행됩니다.`));
@@ -4683,7 +5587,7 @@ async function callTool(name, args = {}) {
       ));
     }
     case "video_workbench_save": {
-      const out = saveWorkbench(need(args, "session_id"), args.project || {});
+      const out = await saveWorkbench(need(args, "session_id"), args.project || {});
       return success(out, tr("已保存逐帧工作台改动", "Saved frame workbench edits", "已儲存逐幀工作台修改", "프레임 워크벤치 편집 내용을 저장했습니다"));
     }
     case "video_workbench_export": {
@@ -4716,8 +5620,23 @@ async function callTool(name, args = {}) {
         )
       );
     }
+    case "video_presign": {
+      const out = await presignVideoArtifact(need(args, "session_id"), need(args, "file_id"));
+      return success(out, tr("已刷新服务端流签名并返回本地代理播放地址", "Refreshed server stream signature and local proxy playback URL", "已重新整理伺服器串流簽章並返回本機代理播放位址", "서버 스트림 서명 및 로컬 프록시 재생 URL을 새로고침했습니다"));
+    }
     case "video_download": {
       const out = await downloadVideo(need(args, "session_id"), args);
+      if (out.status === "error" || out.status === "partial") {
+        const label = out.status === "error"
+          ? tr("下载失败", "Download failed", "下載失敗", "다운로드 실패")
+          : tr("部分文件下载失败", "Some downloads failed", "部分檔案下載失敗", "일부 다운로드 실패");
+        const detail = (out.failed || []).map((f) => `${f.filename} (${f.error})`).join(", ");
+        const result = out.status === "error"
+          ? failure("video/download", `${label} — ${detail}`)
+          : success(out, `${label} — ${detail}`);
+        if (result.isError) result.structuredContent.value = out;
+        return result;
+      }
       const text = out.demo
         ? tr("（演示模式）没有真实文件可下载。", "(Demo mode) No real files to download.", "（示範模式）沒有真實檔案可下載。", "(데모 모드) 다운로드할 실제 파일이 없습니다.")
         : out.status === "downloading"
@@ -4737,19 +5656,22 @@ async function callTool(name, args = {}) {
     }
     case "video_list": {
       const auth = resolveAuth() ? await authStatus(false, locale) : null;
-      if (auth && !auth.demo && auth.configured) {
-        await reconcileLegacyJobsForScope(auth);
-        await hydrateRecentJobCredits(auth);
+      const realAuth = (auth && !auth.demo && auth.configured) ? await resolvedAuth().catch(() => null) : null;
+      if (realAuth) {
+        await reconcileLegacyJobsForScope(realAuth);
+        await hydrateRecentJobCredits(realAuth);
       }
       const maxJobs = Math.min(100, Math.max(1, Number(args.limit) || 50));
-      const rawJobs = (auth && !auth.demo && auth.configured) ? currentWorkspaceJobs(auth) : demo.list().map(enrichJob);
+      const rawJobs = realAuth ? currentWorkspaceJobs(realAuth) : demo.list().map((j) => enrichJob(j, DEMO_SCOPE));
       const jobs = rawJobs.slice(0, maxJobs).map((j) => compactJobForStudio(j, { includeCompactTranscript: false }));
       return success({ jobs, total_jobs: rawJobs.length }, jobs.length
         ? jobs.map((j) => `- ${j.session_id} [${j.status}] ${j.title}`).join("\n")
         : tr("还没有视频任务。", "No video jobs yet.", "尚無影片任務。", "아직 비디오 작업이 없습니다."));
     }
     case "video_cancel": {
-      const job = await cancelVideo(need(args, "session_id"), { archive: args.archive === true });
+      const sid = need(args, "session_id");
+      const job = await withJobChange(sid, () => cancelVideo(sid, { archive: args.archive === true }));
+      if (!args.archive && job.status !== "cancelled") return success(job, jobText(job, locale));
       return success(job, args.archive
         ? tr(`已归档并移除任务 ${job.session_id}。`, `Archived and removed job ${job.session_id}.`, `已封存並移除任務 ${job.session_id}。`, `작업 ${job.session_id}을(를) 아카이브하고 제거했습니다.`)
         : tr(`已终止任务 ${job.session_id}。`, `Stopped job ${job.session_id}.`, `已終止任務 ${job.session_id}。`, `작업 ${job.session_id}을(를) 중지했습니다.`));

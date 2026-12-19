@@ -15,16 +15,16 @@
 
 ## 核心能力
 
-- **多模态导演编排与全透明过程可观测（`qoder-video-agent:v10` + `qoder-video-env:v3`）**：
+- **多模态并行导演编排与商品首帧对齐（`qoder-video-agent:v11` + `qoder-video-env:v3`）**：
   - 自动在当前账号空间下托管并复用预装 `ffmpeg`、`chromium`、`fonts-noto-cjk`、`fonts-noto-color-emoji`、`python3-pil`、`python3-numpy` 与 `hyperframes` 的云端渲染环境 `qoder-video-hyperframes`，以及内置反静态 PPT 红线与分镜先行契约的导演智能体 `Qoder Video Director`。
-  - 默认选用 **`HappyWan-Prime`（`video_happywan_prime`）**，单次调用支持 **`2–45s`** 时长、双引号原生口型对白与立体声环境音效同步（`audio: true`），覆盖 `text_to_video` 文生、`first_frame_to_video` 首尾帧驱动、`reference_to_video` 全模态参考（最多 **50 张图 `[Image 1]..` / 10 段视频 `Video 1..` / 10 段音频 `Audio 1..`**）与已有视频局部编辑/续写；同时支持切换 `HappyWan`、`Wan 3.0`（`video_wan`）、`Wan 3.0-Prime`（`video_wan_prime`）与 `Auto`。
-- **运行中双模式实时插话（`Steer` / `⚡ 打断重调`）与断流自愈**：
+  - 默认选用 **`HappyWan-Prime`（`video_happywan_prime`）**、默认时长 **15 秒**：多镜成片自动拆分为 `3–8` 段 `3s–8s` 短镜头并在同一轮并行下发（命中云端 **4 并发滑动窗口批次渲染**，其余镜头自动接续排队、遇 `429` 自动退避重试）；针对固定商品图场景，内置 Python `PIL` 原图无损首帧合成 + `first_frame_to_video` 稳态运镜规范，保障包装小字清晰稳定；单镜同时支持 **`2–45s`** 时长、双引号原生口型对白同步、`reference_to_video` 全模态参考（最多 **50 图 / 10 视频 / 10 音频**）与已有视频局部编辑续写，可选切换 `HappyWan`、`Wan 3.0`（`video_wan`）、`Wan 3.0-Prime`（`video_wan_prime`）与 `Auto`。
+- **运行中双模式实时插话（`Steer` / `⚡ 打断重调`）与原工程断点继续（`resume_only`）**：
   - 云端渲染期间支持 **`插话 ↑`**（底层通过 `POST /sessions/{id}/events` `busy_mode: "steer"` 零打断排队注入）与 **`⚡ 打断重调`**（`interrupt: true` 立即 `POST /sessions/{id}/cancel` 终止当前耗时镜头并转向新简报）。
-  - 轮询 `video_status` 检测到上游节点瞬时网络闪断（如 `:50057: tcp handshaker shutdown` / `stream_interrupted`）时，自动幂等发送 `[QODER_VIDEO_AUTO_RESUME]` 引导云端导演基于 `/data/work` 已有镜头断点续跑（每轮上限 **2 次**）。
-- **双端网关与账号作用域全隔离**：
-  - 支持国际版（`https://api.qoder.com/api/v1/cloud`）、国内版（`https://api.qoder.com.cn/api/v1/cloud`）及自定义企业网关，本地状态按 `~/.qoder-video/state-<region>-<env>.json` 原子写入隔离；无凭据时自动平滑降级为离线演示模式。
+  - 任务终止或异常中断后，支持点击工作台 **「继续生成」**（或调用 `video_revise({ resume_only: true })` / `/qoder-video resume <session_id>`）在原会话空闲时复用 `/data/work` 已生成镜头继续出片；制作中巡检遇到瞬时网络闪断（`:50057` / `stream_interrupted`）时自动幂等续跑（每轮上限 **2 次**）。
+- **双端网关、专有版 `VPC_ENDPOINT` 与账号作用域全隔离**：
+  - 支持国际版（`https://api.qoder.com/api/v1/cloud`）、国内版（`https://api.qoder.com.cn/api/v1/cloud`）以及专有版 `VPC_ENDPOINT` / 自定义企业网关（Fail-Closed 优先路由，本地状态按 `state-<slug>.json` 与账号作用域严格隔离）；无凭据时自动平滑降级为离线演示模式。
 - **影院级流媒体放映厅与四轨逐帧精修工作台**：
-  - 成片交付后即可在舞台通过 HTTP 206 Range 流式秒开播放（`F` 全屏放映），同时后台静默缓存至 `~/Movies/Qoder Video/<session_id>/`。
+  - 成片交付后即可在舞台通过 HTTP 206 Range 流式秒开播放（`F` 全屏放映，仅按需透传字节流、不抢占带宽，预签名过期 `401/403` 自动刷新重试），支持单个或全部产物断点续传（ETag `If-Range`）与防覆盖落盘至 `~/Movies/Qoder Video/<session_id>/`。
   - 内嵌四轨逐帧时间线工作台（**字卡与字幕轨 / 转场特效轨 / 分镜画面轨 / 音乐与音效轨**），支持逐帧裁剪、分割（`S`）、复制（`⌘D`）、撤销重做（`⌘Z`）并一键提交云端重渲染输出 `-v2.mp4` / `-v3.mp4`。
 
 ---
@@ -113,8 +113,8 @@
 |---|---|
 | `video_create` | 提交分镜简报、画幅、分辨率、帧率、`VideoGen` 模型、工作区相对/绝对素材路径与 Skills；默认自动挂载主对话最新上传/粘贴的图片与文件（`use_chat_attachments: true`）；设 `wait: true` 时单次协同等待渲染完成并自动下载返回 `latestVideoPath`（可直接交给 `present` 展示交付卡片） |
 | `video_status` | 查询实时阶段（`1/4`–`4/4`）、累计消耗 `creditsUsed`、镜头工序进度与已交付产物（支持 `wait_seconds` 单次等待，含流闪断自动续跑） |
-| `video_revise` | 运行中默认以 `busy_mode: "steer"` 无损插话，传 `interrupt: true` 立即打断重调；已完成任务增量改片输出 `-v2.mp4`（支持 `wait: true`） |
-| `video_download` | 流式下载成片 MP4、封面 PNG、逐帧清单与工程源码 ZIP 至 `~/Movies/Qoder Video/<session_id>/` 或会话工作区相对目录 |
+| `video_revise` | 运行中默认以 `busy_mode: "steer"` 无损插话，传 `interrupt: true` 立即打断重调；传 `resume_only: true` 在原工程空闲时继续生成；已完成任务增量改片输出 `-v2.mp4`（支持 `wait: true`） |
+| `video_download` | 流式断点续传下载单个（`file_id`）或全部成片 MP4、封面 PNG、逐帧清单与工程源码 ZIP 至 `~/Movies/Qoder Video/<session_id>/` 或会话工作区相对目录（支持 `force_retry: true`） |
 | `video_list` | 列出当前空间最近创建的视频任务、状态、分辨率与消耗 Credits |
 | `video_cancel` | 立即终止运行中的云端视频任务；传 `archive: true` 时同步归档云端会话并移出本地列表 |
 

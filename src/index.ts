@@ -137,6 +137,8 @@ export const name = PLUGIN_NAME
 export interface Config {
   /** Optional explicit Qoder Cloud Managed API base URL (overrides region auto-routing when set). */
   baseURL?: string
+  /** Optional VPC / custom enterprise endpoint (e.g. `https://<tenant>.vpc.qoder.com.cn`); also read from `VPC_ENDPOINT` in `~/.dsh/.env`. */
+  vpcEndpoint?: string
   /** Region routing when `baseURL` is unset: `auto` (default), `global` (`api.qoder.com`), or `cn` (`api.qoder.com.cn`). */
   region?: 'auto' | 'global' | 'cn'
   /** Gateway environment profile tag: `prod` (default) or `test` (for isolated state with a custom test `baseURL`). */
@@ -173,6 +175,7 @@ export interface Config {
 
 export const Config: z<Config> = z.object({
   baseURL: z.string().min(1),
+  vpcEndpoint: z.string().min(1),
   region: z.union(['auto', 'global', 'cn'] as const).default('auto'),
   gatewayEnv: z.union(['prod', 'test'] as const).default('prod'),
   tokenEnv: z.string().role('credential-ref').default('QODER_PAT'),
@@ -194,12 +197,12 @@ export const Config: z<Config> = z.object({
 type ResolvedConfig = Required<
   Omit<
     Config,
-    'baseURL' | 'token' | 'environmentId' | 'agentId' | 'outputDir' | 'homeDir' | 'demoStepMs' | 'pluginRoot'
+    'baseURL' | 'vpcEndpoint' | 'token' | 'environmentId' | 'agentId' | 'outputDir' | 'homeDir' | 'demoStepMs' | 'pluginRoot'
   >
 > &
   Pick<
     Config,
-    'baseURL' | 'token' | 'environmentId' | 'agentId' | 'outputDir' | 'homeDir' | 'demoStepMs' | 'pluginRoot'
+    'baseURL' | 'vpcEndpoint' | 'token' | 'environmentId' | 'agentId' | 'outputDir' | 'homeDir' | 'demoStepMs' | 'pluginRoot'
   >
 
 async function resolveSecret(ctx: Context, key: string): Promise<string | undefined> {
@@ -236,13 +239,26 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
+  const readAmbientEnv = (key: string): string | undefined => {
+    try {
+      const val = launchEnvironmentOf(ctx).get(credentialRef(key))?.value
+      if (val !== undefined && val.trim().length > 0) return val.trim()
+    } catch {
+      // ignore when launchEnvironment service is unmounted in unit tests
+    }
+    return undefined
+  }
+
   const resolveHostAuth = async (): Promise<HostResolvedAuth | null> => {
+    const ambientVpc = resolved.vpcEndpoint?.trim() || (await resolveSecret(ctx, 'VPC_ENDPOINT'))?.trim() || readAmbientEnv('VPC_ENDPOINT')
+    const ambientBase = resolved.baseURL || (await resolveSecret(ctx, 'QCA_BASE_URL'))?.trim() || (await resolveSecret(ctx, 'QODER_API_URL'))?.trim() || readAmbientEnv('QCA_BASE_URL') || readAmbientEnv('QODER_API_URL')
     if (resolved.token && resolved.token.trim().length > 0) {
       const tok = resolved.token.trim()
       return {
         token: tok,
         kind: tok.startsWith('sk-') ? 'sa_key' : 'pat',
-        base_url: resolved.baseURL,
+        base_url: ambientBase,
+        vpc_endpoint: ambientVpc,
         source: 'dsh-config',
         priority: 'config',
       }
@@ -252,7 +268,8 @@ export function apply(ctx: Context, config: Config): void {
       return {
         token: saKey.trim(),
         kind: 'sa_key',
-        base_url: resolved.baseURL,
+        base_url: ambientBase,
+        vpc_endpoint: ambientVpc,
         source: `dsh (${resolved.saKeyEnv})`,
         priority: 'env',
       }
@@ -262,7 +279,8 @@ export function apply(ctx: Context, config: Config): void {
       return {
         token: pat.trim(),
         kind: pat.trim().startsWith('sk-') ? 'sa_key' : 'pat',
-        base_url: resolved.baseURL,
+        base_url: ambientBase,
+        vpc_endpoint: ambientVpc,
         source: `dsh (${resolved.tokenEnv})`,
         priority: 'env',
       }
@@ -276,6 +294,7 @@ export function apply(ctx: Context, config: Config): void {
     pluginRoot: resolved.pluginRoot,
     resolveHostAuth,
     configuredBaseURL: () => resolved.baseURL,
+    configuredVpcEndpoint: () => resolved.vpcEndpoint?.trim() || readAmbientEnv('VPC_ENDPOINT'),
     configuredRegion: () => resolved.region,
     configuredEnv: () => resolved.gatewayEnv,
     defaultModel: () => resolved.model,
