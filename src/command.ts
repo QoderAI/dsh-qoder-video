@@ -27,8 +27,8 @@ const USAGE = [
   '  /qoder-video status <session_id>                             query live 1/4–4/4 stage, Credits & artifacts',
   '  /qoder-video create [--res 720P|1080P|480P] [--ratio 16:9|9:16|1:1] [--vmodel <id>] [--model <id>] [--fps 24|30|60] [--asset <path>] [--shotcraft] <brief>',
   '  /qoder-video list [limit]                                    list recent video jobs in current workspace',
-  '  /qoder-video revise <session_id> [--interrupt] <instruction> live-steer a running job or revise a finished MP4',
-  '  /qoder-video download <session_id> [dir]                     download MP4, cover & source archive locally',
+  '  /qoder-video revise <session_id> [--interrupt|--resume] [instruction] live-steer, interrupt, resume, or revise a video job',
+  '  /qoder-video download <session_id> [dir] [--file <id>] [--retry] download MP4, cover & source archive locally',
   '  /qoder-video cancel <session_id> [--archive]                 stop a running job (or archive & remove)',
   '  /qoder-video models                                          list available VideoGen & director models',
   '  /qoder-video skills                                          list built-in video-shotcraft & workspace skills',
@@ -196,18 +196,22 @@ export function qoderVideoCommand(core: VideoCoreInstance): CommandDefinition {
           }
 
           case 'revise':
-          case 'steer': {
+          case 'steer':
+          case 'resume': {
             const sessionId = rest[0]?.trim()
             if (!sessionId) {
               return { kind: 'error', text: `Missing <session_id>.\n${USAGE}` }
             }
             let interrupt = false
+            let resumeOnly = sub === 'resume'
             const instrTokens: string[] = []
             for (const tok of rest.slice(1)) {
               if (tok === '--interrupt' || tok === '-i') interrupt = true
+              else if (tok === '--resume' || tok === '-r') resumeOnly = true
               else instrTokens.push(tok)
             }
-            const instruction = instrTokens.join(' ').trim()
+            const instruction = instrTokens.join(' ').trim() ||
+              (resumeOnly ? '请基于当前 /data/work 已有工程与可用素材继续完成视频制作并交付成片。' : '')
             if (!instruction) {
               return { kind: 'error', text: `Missing revision/steering instruction.\n${USAGE}` }
             }
@@ -215,19 +219,42 @@ export function qoderVideoCommand(core: VideoCoreInstance): CommandDefinition {
               session_id: sessionId,
               instruction,
               interrupt,
+              ...(resumeOnly ? { resume_only: true } : {}),
             })
             return { kind: 'success', text }
           }
 
           case 'download': {
             const sessionId = rest[0]?.trim()
-            if (!sessionId) {
+            if (!sessionId || sessionId.startsWith('-')) {
               return { kind: 'error', text: `Missing <session_id>.\n${USAGE}` }
             }
-            const dir = rest[1]?.trim()
+            let dir: string | undefined
+            let fileId: string | undefined
+            let forceRetry = false
+            const tail = rest.slice(1)
+            for (let i = 0; i < tail.length; i++) {
+              const tok = tail[i]!
+              if (tok === '--retry' || tok === '--force') {
+                forceRetry = true
+              } else if (tok === '--file') {
+                const next = tail[i + 1]?.trim()
+                if (!next || next.startsWith('-')) {
+                  return { kind: 'error', text: `Missing <file_id> after --file.\n${USAGE}` }
+                }
+                fileId = next
+                i += 1
+              } else if (tok.startsWith('-')) {
+                return { kind: 'error', text: `Unknown option: ${tok}\n${USAGE}` }
+              } else if (!dir) {
+                dir = tok.trim()
+              }
+            }
             const { text } = await core.invokeTool('video_download', {
               session_id: sessionId,
               ...(dir ? { dir } : {}),
+              ...(fileId ? { file_id: fileId } : {}),
+              ...(forceRetry ? { force_retry: true } : {}),
             })
             return { kind: 'success', text }
           }

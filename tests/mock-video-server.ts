@@ -31,6 +31,8 @@ export interface MockVideoGateway {
   readonly files: Map<string, { id: string; filename: string; bytes: Buffer }>
   readonly sessions: Map<string, MockSessionRecord>
   forceNextResource409: boolean
+  failNextPresigned403: boolean
+  presignRequestCount: number
   injectTransientDropForSession: string | null
   completeSessionWithDeliverables(sessionId: string, mp4Bytes?: Buffer): { mp4FileId: string; coverFileId: string; wbFileId: string }
   close(): Promise<void>
@@ -63,6 +65,8 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
 
   const state = {
     forceNextResource409: false,
+    failNextPresigned403: false,
+    presignRequestCount: 0,
     injectTransientDropForSession: null as string | null,
   }
 
@@ -72,6 +76,12 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
 
     // Unauthenticated presigned file download endpoint supporting HTTP 200 & 206 Range!
     if (pathname.startsWith('/presigned/')) {
+      if (state.failNextPresigned403) {
+        state.failNextPresigned403 = false
+        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('Presigned URL expired')
+        return
+      }
       const fid = decodeURIComponent(pathname.slice('/presigned/'.length))
       const entry = files.get(fid)
       if (!entry) {
@@ -209,7 +219,8 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
     if (req.method === 'GET' && fileContentMatch) {
       const fid = decodeURIComponent(fileContentMatch[1]!)
       if (!files.has(fid)) return sendJson(res, 404, { error: { type: 'not_found_error', message: 'file not found' } })
-      return sendJson(res, 200, { url: `${origin}/presigned/${encodeURIComponent(fid)}` })
+      state.presignRequestCount += 1
+      return sendJson(res, 200, { url: `${origin}/presigned/${encodeURIComponent(fid)}?sig=${state.presignRequestCount}` })
     }
 
     if (req.method === 'GET' && sub === '/sessions') {
@@ -313,13 +324,16 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
         rec.postedBodies.push(body)
         rec.status = 'running'
         const incoming = Array.isArray(body.events) ? body.events : []
+        const postedReceipts: Record<string, unknown>[] = []
         for (const ev of incoming) {
           const evId = nextId('ev')
-          rec.events.push({
+          const savedEv = {
             id: evId,
             created_at: new Date().toISOString(),
             ...ev,
-          })
+          }
+          rec.events.push(savedEv)
+          postedReceipts.push(savedEv)
           const txt = String(ev?.content?.[0]?.text ?? '')
           if (txt.includes('[QODER_VIDEO_AUTO_RESUME]')) {
             state.injectTransientDropForSession = null
@@ -358,7 +372,7 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
             },
           )
         }
-        return sendJson(res, 200, { data: rec.events.slice(-1) })
+        return sendJson(res, 200, { data: postedReceipts })
       }
 
       if (action === 'events' && req.method === 'GET') {
@@ -377,6 +391,12 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
       if (action === 'cancel' && req.method === 'POST') {
         rec.cancelCount += 1
         rec.status = 'idle'
+        rec.events.push({
+          id: nextId('ev'),
+          type: 'session.status_idle',
+          stop_reason: { type: 'cancelled' },
+          created_at: new Date().toISOString(),
+        })
         return sendJson(res, 200, { id: rec.id, status: 'idle' })
       }
 
@@ -414,6 +434,18 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
     },
     set forceNextResource409(v: boolean) {
       state.forceNextResource409 = v
+    },
+    get failNextPresigned403() {
+      return state.failNextPresigned403
+    },
+    set failNextPresigned403(v: boolean) {
+      state.failNextPresigned403 = v
+    },
+    get presignRequestCount() {
+      return state.presignRequestCount
+    },
+    set presignRequestCount(v: number) {
+      state.presignRequestCount = v
     },
     get injectTransientDropForSession() {
       return state.injectTransientDropForSession

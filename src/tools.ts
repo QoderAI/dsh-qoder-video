@@ -270,6 +270,7 @@ async function waitForCompletionAndDownload(
     readonly maxWaitMs: number
     readonly outputDir?: string | undefined
     readonly autoDownload: boolean
+    readonly allowAutoResume: boolean
     readonly signal: AbortSignal
   },
 ) {
@@ -283,6 +284,7 @@ async function waitForCompletionAndDownload(
     await abortableSleep(Math.min(opts.pollIntervalMs, remaining), opts.signal)
     const polled = await core.invokeTool<VideoJobView>('video_status', {
       session_id: job.session_id,
+      allow_auto_resume: opts.allowAutoResume,
     })
     job = polled.value
     text = polled.text
@@ -374,7 +376,7 @@ export function createQoderVideoTools(
       },
       duration_seconds: {
         type: 'integer',
-        description: 'Target video duration in seconds (3 to 180).',
+        description: 'Target video duration in seconds (3 to 180; defaults to 15 seconds when unspecified).',
       },
       motion_mode: {
         type: 'string',
@@ -442,6 +444,12 @@ export function createQoderVideoTools(
       delete forwardArgs.output_dir
       delete forwardArgs.use_chat_attachments
       if (mergedAssets.length > 0) forwardArgs.assets = mergedAssets
+      if (
+        forwardArgs.resume_only === true &&
+        (typeof forwardArgs.instruction !== 'string' || !forwardArgs.instruction.trim())
+      ) {
+        forwardArgs.instruction = '请基于当前 /data/work 中已有工程与已生成镜头继续完成视频制作并交付成片。'
+      }
 
       const { value, text } = await core.invokeTool<VideoJobView>('video_create', forwardArgs)
       if (typed.wait === true && exec?.signal) {
@@ -450,6 +458,7 @@ export function createQoderVideoTools(
           maxWaitMs: 20 * 60_000,
           outputDir: resolveSessionTargetDir(typed.output_dir as string | undefined, cwd),
           autoDownload: true,
+          allowAutoResume: true,
           signal: exec.signal,
         })
       }
@@ -474,6 +483,10 @@ export function createQoderVideoTools(
         type: 'boolean',
         description: 'If true and the job is already completed in local cache, return immediately without re-fetching events.',
       },
+      allow_auto_resume: {
+        type: 'boolean',
+        description: 'Allow automatic transient-stream-drop recovery on active polls (default false = read-only query; automatically enabled during cooperative `wait_seconds` / `wait: true` polls).',
+      },
     },
     output: {
       schema: JOB_SUMMARY_OUTPUT_SCHEMA,
@@ -486,19 +499,26 @@ export function createQoderVideoTools(
       return true
     },
     async execute(args, exec) {
-      const typed = args as { session_id: string; wait_seconds?: number; prefer_cache?: boolean }
-      const { value, text } = await core.invokeTool<VideoJobView>('video_status', {
-        session_id: typed.session_id,
-        ...(typed.prefer_cache !== undefined ? { prefer_cache: typed.prefer_cache } : {}),
-      })
+      const typed = args as { session_id: string; wait_seconds?: number; prefer_cache?: boolean; allow_auto_resume?: boolean }
       const waitSec = typeof typed.wait_seconds === 'number' && Number.isFinite(typed.wait_seconds)
         ? Math.min(600, Math.max(0, Math.floor(typed.wait_seconds)))
         : 0
+      const effectiveAutoResume = typed.allow_auto_resume !== undefined
+        ? typed.allow_auto_resume
+        : waitSec > 0
+      const { value, text } = await core.invokeTool<VideoJobView>('video_status', {
+        session_id: typed.session_id,
+        ...(typed.prefer_cache !== undefined ? { prefer_cache: typed.prefer_cache } : {}),
+        ...(typed.allow_auto_resume !== undefined || waitSec > 0
+          ? { allow_auto_resume: effectiveAutoResume }
+          : {}),
+      })
       if (waitSec > 0 && value.status === 'running' && exec?.signal) {
         return waitForCompletionAndDownload(core, value, text, {
           pollIntervalMs: Math.min(defaultPollMs, Math.max(1_000, waitSec * 1_000)),
           maxWaitMs: waitSec * 1_000,
           autoDownload: false,
+          allowAutoResume: effectiveAutoResume,
           signal: exec.signal,
         })
       }
@@ -508,7 +528,7 @@ export function createQoderVideoTools(
 
   const videoRevise = defineTool({
     name: VIDEO_REVISE_TOOL,
-    description: 'Steer a running cloud video job live (`busy_mode: "steer"`, zero restart) or set `interrupt: true` to stop the active step and pivot immediately; on completed jobs, performs incremental cloud revision producing `-v2.mp4` / `-v3.mp4`. Set `wait: true` to wait for the revised MP4 and auto-download it.',
+    description: 'Steer a running cloud video job live (`busy_mode: "steer"`, zero restart), set `interrupt: true` to stop the active step and pivot immediately, set `resume_only: true` to continue a failed or cancelled session in place reusing existing `/data/work` shots, or revise a completed MP4 producing `-v2.mp4` / `-v3.mp4`. Set `wait: true` to wait for completion and auto-download.',
     parameters: {
       session_id: {
         type: 'string',
@@ -517,8 +537,11 @@ export function createQoderVideoTools(
       },
       instruction: {
         type: 'string',
-        required: true,
-        description: 'Steering note or editorial revision instruction.',
+        description: 'Steering note or editorial revision instruction (optional when `resume_only: true` or when attaching `assets`).',
+      },
+      resume_only: {
+        type: 'boolean',
+        description: 'When true, resume a failed or cancelled session in place only if it is idle, reusing completed shots in `/data/work` (do not combine with `interrupt: true`).',
       },
       interrupt: {
         type: 'boolean',
@@ -587,6 +610,12 @@ export function createQoderVideoTools(
       delete forwardArgs.output_dir
       delete forwardArgs.use_chat_attachments
       if (mergedAssets.length > 0) forwardArgs.assets = mergedAssets
+      if (
+        forwardArgs.resume_only === true &&
+        (typeof forwardArgs.instruction !== 'string' || !forwardArgs.instruction.trim())
+      ) {
+        forwardArgs.instruction = '请基于当前 /data/work 中已有工程与已生成镜头继续完成视频制作并交付成片。'
+      }
 
       const { value, text } = await core.invokeTool<VideoJobView>('video_revise', forwardArgs)
       if (typed.wait === true && exec?.signal) {
@@ -595,6 +624,7 @@ export function createQoderVideoTools(
           maxWaitMs: 20 * 60_000,
           outputDir: resolveSessionTargetDir(typed.output_dir as string | undefined, cwd),
           autoDownload: true,
+          allowAutoResume: true,
           signal: exec.signal,
         })
       }
@@ -611,6 +641,10 @@ export function createQoderVideoTools(
         required: true,
         description: 'Completed video job `session_id`.',
       },
+      file_id: {
+        type: 'string',
+        description: 'Optional single artifact `file_id` to save individually instead of downloading all deliverables.',
+      },
       dir: {
         type: 'string',
         description: 'Optional custom local target directory (relative to session working directory or absolute path).',
@@ -622,6 +656,10 @@ export function createQoderVideoTools(
       background: {
         type: 'boolean',
         description: 'When true, start background download immediately and return progress.',
+      },
+      force_retry: {
+        type: 'boolean',
+        description: 'When true, abort any stalled transfer for the target file(s), refresh presigned URLs, and retry immediately.',
       },
     },
     output: {

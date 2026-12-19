@@ -30,6 +30,7 @@ import {
   type ToolDefinition,
 } from '@deepseek-ai/dsh-tools'
 import * as plugin from '../src/index.ts'
+import { detectVpcConfig, parseEndpointUrl, parseVpcEndpoint } from '../src/vpc-endpoint.ts'
 import { startMockVideoGateway, type MockVideoGateway } from './mock-video-server.ts'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -419,7 +420,7 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
     assert.equal(gateway.environments.length, 1, 'Should auto-provision qoder-video-hyperframes environment')
     assert.equal((gateway.environments[0] as any).metadata.source, 'dsh-qoder-video')
     assert.equal(gateway.agents.length, 1, 'Should auto-provision Qoder Video Director agent')
-    assert.equal((gateway.agents[0] as any).metadata.qoder_video_owner, 'qoder-video-agent:v10')
+    assert.equal((gateway.agents[0] as any).metadata.qoder_video_owner, 'qoder-video-agent:v11')
     assert.equal(gateway.skills.length, 1, 'Should auto-upload vendor/video-shotcraft.zip to cloud skills')
 
     const mockSess = gateway.sessions.get(created.sessionId)!
@@ -427,13 +428,29 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
     assert.equal(mockSess.resources[0]!.mount_path, '/data/inputs/hero.png')
     assert.equal((mockSess.agentPatch as any)?.tools?.[0]?.configs?.[0]?.model, 'video_happywan_prime')
 
-    // 3. Inject a transient `:50057: tcp handshaker shutdown` stream drop and verify `video_status` auto-resumes!
+    // 3. Inject a transient `:50057: tcp handshaker shutdown` stream drop:
+    //    - Read-only passive `video_status` (`allow_auto_resume` omitted) must NOT mutate cloud session yet,
+    //      AND must preserve auto-resume eligibility for the subsequent active poll!
+    //    - Subsequent active polling (`allow_auto_resume: true`) dispatches `[QODER_VIDEO_AUTO_RESUME]` and returns `running`!
     gateway.injectTransientDropForSession = created.sessionId
-    const healingStatus = await harness.execTool('video_status', { session_id: created.sessionId })
-    assert.equal(healingStatus.status, 'running', 'Transient drop should be folded into automatic resume while remaining running')
+    const passiveDropStatus = await harness.execTool('video_status', {
+      session_id: created.sessionId,
+    })
+    assert.equal(passiveDropStatus.status, 'failed', 'Passive read-only status check must not send auto-resume message')
+    assert.equal(
+      mockSess.postedBodies.some(b => JSON.stringify(b).includes('[QODER_VIDEO_AUTO_RESUME]')),
+      false,
+      'Passive video_status must not mutate cloud session',
+    )
+
+    const healingStatus = await harness.execTool('video_status', {
+      session_id: created.sessionId,
+      allow_auto_resume: true,
+    })
+    assert.equal(healingStatus.status, 'running', 'Active poll after passive check must still auto-resume transient drop')
     assert.ok(
       mockSess.postedBodies.some(b => JSON.stringify(b).includes('[QODER_VIDEO_AUTO_RESUME]')),
-      'video_status should dispatch [QODER_VIDEO_AUTO_RESUME] automatically',
+      'video_status({ allow_auto_resume: true }) should dispatch [QODER_VIDEO_AUTO_RESUME] automatically',
     )
 
     // 4. Test running-session Live Steer (`busy_mode: "steer"`) + 409 duplicate asset self-healing (`hero-2.png`)!
@@ -473,20 +490,57 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
     assert.equal(doneStatus.creditsUsed, 4.85)
     assert.ok(doneStatus.artifactNames.includes('launch-promo.mp4'))
 
-    // 7. Test HTTP 206 Partial Content Range streaming on `/api/qoder-video/media`
+    // 7. Test HTTP 206 Partial Content Range streaming + automatic 403 presigned-URL expiry refresh + mandatory scope HMAC token on `/api/qoder-video/media`
+    const rpcRoute = harness.connection.routes.get('/api/qoder-video/rpc')!
+    const statusRpcRes = await rpcRoute.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'video_status', arguments: { session_id: created.sessionId } }),
+    }))
+    const statusRpcJob = ((await statusRpcRes.json()) as any).structuredContent.value
+    const mp4Art = statusRpcJob.artifacts.find((a: any) => a.file_id === mp4FileId)
+    assert.ok(mp4Art?.media_url?.includes('token='), 'Issued artifact.media_url must carry a scope-bound HMAC token')
+
     const mediaRoute = harness.connection.routes.get('/api/qoder-video/media')!
-    const rangeRes = await mediaRoute.fetch(new Request(
+    // Tokenless request on `/api/qoder-video/media` must be rejected with 403
+    const tokenlessRes = await mediaRoute.fetch(new Request(
       `http://localhost/api/qoder-video/media?session=${encodeURIComponent(created.sessionId)}&file=${encodeURIComponent(mp4FileId)}&name=launch-promo.mp4`,
+      { method: 'GET', headers: { Range: 'bytes=0-7' } },
+    ))
+    assert.equal(tokenlessRes.status, 403, 'Missing media HMAC token must be rejected with 403')
+
+    gateway.failNextPresigned403 = true
+    const presignBefore = gateway.presignRequestCount
+    const rangeRes = await mediaRoute.fetch(new Request(
+      `http://localhost${mp4Art.media_url}`,
       {
         method: 'GET',
         headers: { Range: 'bytes=0-15' },
       },
     ))
-    assert.equal(rangeRes.status, 206)
+    assert.equal(rangeRes.status, 206, 'Media proxy should auto-refresh expired 403 presigned URL and stream 206 Range')
+    assert.ok(gateway.presignRequestCount >= presignBefore + 2, 'Should refresh presigned URL after 403 expiry')
     assert.equal(rangeRes.headers.get('accept-ranges'), 'bytes')
     assert.equal(rangeRes.headers.get('content-range'), `bytes 0-15/${mp4Payload.byteLength}`)
     const first16 = Buffer.from(await rangeRes.arrayBuffer())
     assert.deepEqual(first16, mp4Payload.subarray(0, 16))
+
+    // Forged scope HMAC token on `/api/qoder-video/media` must be rejected with 403
+    const forgedRes = await mediaRoute.fetch(new Request(
+      `http://localhost/api/qoder-video/media?session=${encodeURIComponent(created.sessionId)}&file=${encodeURIComponent(mp4FileId)}&name=launch-promo.mp4&token=00000000000000000000000000000000`,
+      { method: 'GET', headers: { Range: 'bytes=0-7' } },
+    ))
+    assert.equal(forgedRes.status, 403, 'Forged media HMAC token should be rejected')
+
+    // Verify `video_presign` RPC appends `&retry=` cleanly onto `/api/qoder-video/media?...`
+    const presignRpcRes = await rpcRoute.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'video_presign', arguments: { session_id: created.sessionId, file_id: mp4FileId } }),
+    }))
+    const presignBody = await presignRpcRes.json() as any
+    assert.equal(presignBody.structuredContent.ok, true)
+    assert.match(presignBody.structuredContent.value.url, /^\/api\/qoder-video\/media\?.*token=[0-9a-f]{32}.*&retry=\d+$/u)
 
     // 8. Download deliverables locally via `video_download` tool and verify local file Range 206 serving too
     const downloaded = await harness.execTool('video_download', { session_id: created.sessionId })
@@ -495,7 +549,7 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
     assert.deepEqual(readFileSync(downloaded.latestVideoPath), mp4Payload)
 
     const localRangeRes = await mediaRoute.fetch(new Request(
-      `http://localhost/api/qoder-video/media?session=${encodeURIComponent(created.sessionId)}&file=${encodeURIComponent(mp4FileId)}&name=launch-promo.mp4`,
+      `http://localhost${mp4Art.media_url}`,
       {
         method: 'GET',
         headers: { Range: 'bytes=8-23' },
@@ -603,5 +657,340 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
     const mountedPaths = mainSessRecord.resources.map(r => r.mount_path)
     assert.ok(mountedPaths.includes('/data/inputs/pasted-ui.png'), 'Chat image attachment should be auto-mounted')
     assert.ok(mountedPaths.includes('/data/inputs/logo.png'), 'Workspace-relative ./brand/logo.png should be resolved and mounted')
+  })
+
+  it('supports v0.6.8 session recovery (`resume_only: true` & `/qoder-video resume`), 15s default duration, non-clobbering single-file downloads, and `VPC_ENDPOINT` isolation', async () => {
+    // 1. Default 15s duration when `duration_seconds` is unspecified
+    const created = await harness.execTool('video_create', {
+      prompt: 'Three-shot SaaS dashboard reveal with crisp optical camera push-in.',
+      title: 'Default 15s & Recovery Test',
+    })
+    const sess = gateway.sessions.get(created.sessionId)!
+    const firstBriefText = String((sess.postedBodies[0]?.events as any)?.[0]?.content?.[0]?.text ?? '')
+    assert.ok(firstBriefText.includes('15 秒'), 'Unspecified duration should default to 15 seconds')
+
+    // 2. Cancel running session -> status becomes `cancelled`, then recover in place via `video_revise({ resume_only: true })`
+    const cancelled = await harness.execTool('video_cancel', { session_id: created.sessionId })
+    assert.equal(cancelled.status, 'cancelled')
+
+    const resumed = await harness.execTool('video_revise', {
+      session_id: created.sessionId,
+      resume_only: true,
+    })
+    assert.equal(resumed.status, 'running', 'resume_only:true should resume cancelled session in place')
+    const resumePost = sess.postedBodies[sess.postedBodies.length - 1]!
+    assert.notEqual(resumePost.busy_mode, 'steer', 'resume_only should not use steer busy_mode')
+    const resumeText = String((resumePost.events as any)?.[0]?.content?.[0]?.text ?? '')
+    assert.ok(resumeText.startsWith('继续完成视频制作：'))
+
+    // Also test `/qoder-video resume <session_id>` after another cancel
+    await harness.execTool('video_cancel', { session_id: created.sessionId })
+    const cmd = harness.commands.registered.get('qoder-video')!
+    const cmdResumeOut = await cmd.handler({ rawInput: `resume ${created.sessionId}`, signal: AbortSignal.timeout(15_000) } as any) as any
+    assert.equal(cmdResumeOut.kind, 'success')
+
+    // 3. Complete deliverables and verify non-clobbering single-file `video_download({ file_id })`
+    const mp4Bytes = Buffer.from('00000018667479706d703432_NON_CLOBBER_MP4_PAYLOAD', 'utf8')
+    const { mp4FileId } = gateway.completeSessionWithDeliverables(created.sessionId, mp4Bytes)
+    const customSaveDir = join(tmpRoot, 'non-clobber-exports')
+    mkdirSync(customSaveDir, { recursive: true })
+    const preExistingUserFile = join(customSaveDir, 'launch-promo.mp4')
+    writeFileSync(preExistingUserFile, 'USER_PREEXISTING_FILE_DO_NOT_OVERWRITE')
+
+    const singleDl = await harness.execTool('video_download', {
+      session_id: created.sessionId,
+      file_id: mp4FileId,
+      dir: customSaveDir,
+    })
+    assert.equal(singleDl.status, 'done')
+    assert.equal(singleDl.savedFiles.length, 1, 'file_id should save only the requested artifact')
+    assert.notEqual(singleDl.latestVideoPath, preExistingUserFile, 'Must not clobber pre-existing unowned file')
+    assert.equal(readFileSync(preExistingUserFile, 'utf8'), 'USER_PREEXISTING_FILE_DO_NOT_OVERWRITE')
+    assert.deepEqual(readFileSync(singleDl.latestVideoPath!), mp4Bytes)
+
+    // 3b. Verify PAT rotation on the SAME Qoder Cloud account seamlessly rebinds existing video history & download records via cloud `/sessions` ownership verification!
+    const rotatedGatewayToken = 'pt-rotated-same-account-pat-2026'
+    // Point a second harness at the same `homeDir` (`join(tmpRoot, 'home')`) and same mock gateway after rotating expected bearer token
+    const rotatedGateway = await startMockVideoGateway(rotatedGatewayToken)
+    try {
+      // Seed the rotated gateway with ownership of `created.sessionId`
+      rotatedGateway.sessions.set(created.sessionId, gateway.sessions.get(created.sessionId)!)
+      const rotatedHarness = await bootHarness(
+        {
+          baseURL: rotatedGateway.baseURL,
+          tokenEnv: 'QODER_PAT',
+          homeDir: join(tmpRoot, 'home'),
+          outputDir: join(tmpRoot, 'movies'),
+          pluginRoot: REPO_ROOT,
+        },
+        { QODER_PAT: rotatedGatewayToken },
+      )
+      try {
+        // Rewrite `base_url` in state file to match rotatedGateway.baseURL while keeping old `tok:...` hash
+        const stateFile = join(tmpRoot, 'home', 'state-vpc-127.0.0.1--' + '')
+        // Query `video_status` directly with rotated PAT -> `canRebindJobAfterCloudVerify` rebinds ownership & preserves downloads!
+        const rebound = await rotatedHarness.execTool('video_status', { session_id: created.sessionId })
+        assert.equal(rebound.status, 'done')
+        assert.ok(rebound.artifactNames.includes('launch-promo.mp4'))
+      } finally {
+        await rotatedHarness.stop()
+      }
+    } finally {
+      await rotatedGateway.close()
+    }
+
+    // 4. Verify `VPC_ENDPOINT` fail-closed precedence over conflicting public SaaS `QCA_BASE_URL` and domain-slug state isolation
+    const vpcHome = join(tmpRoot, 'vpc-home')
+    const vpcHarness = await bootHarness(
+      {
+        tokenEnv: 'QODER_PAT',
+        homeDir: vpcHome,
+        outputDir: join(tmpRoot, 'vpc-movies'),
+        pluginRoot: REPO_ROOT,
+      },
+      {
+        QODER_PAT: 'pt-vpc-tenant-token',
+        VPC_ENDPOINT: 'https://acme-corp.vpc.qoder.com.cn',
+        QCA_BASE_URL: 'https://api.qoder.com/api/v1/cloud',
+      },
+    )
+    try {
+      const vpcRpc = vpcHarness.connection.routes.get('/api/qoder-video/rpc')!
+      const authRes = await vpcRpc.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'video_auth', arguments: {} }),
+      }))
+      const authJson = await authRes.json() as any
+      const authVal = authJson.structuredContent.value
+      assert.equal(authVal.region, 'vpc')
+      assert.equal(authVal.is_vpc, true)
+      assert.equal(authVal.profile_key, 'vpc:acme-corp.vpc.qoder.com.cn')
+      assert.equal(
+        authVal.base_url,
+        'https://api.acme-corp.vpc.qoder.com.cn/api/v1/cloud',
+        'VPC_ENDPOINT must take fail-closed precedence over conflicting public SaaS env URLs',
+      )
+    } finally {
+      await vpcHarness.stop()
+    }
+  })
+
+  it('enforces VPC fail-closed overrides, scheme validation, explicit openapi.* candidate priority, unowned default-dir protection, core RPC resume_only without instruction, 404 archive cleanup, and interactive custom-gateway auth persistence', async () => {
+    // 1. URI scheme validation & explicit `openapi.*` / `api.*` host priority in `vpc-endpoint.ts`
+    assert.equal(parseEndpointUrl('ftp://corp.internal/api'), null)
+    assert.equal(parseEndpointUrl('ws://127.0.0.1:8080'), null)
+    assert.equal(parseEndpointUrl('file:///etc/passwd'), null)
+    assert.equal(parseEndpointUrl('mailto:ops@corp.internal'), null)
+    assert.equal(parseEndpointUrl('localhost:8080')?.origin, 'http://localhost:8080')
+    assert.equal(parseEndpointUrl('corp.internal:8443/v1')?.origin, 'https://corp.internal:8443')
+
+    const explicitOpenapi = parseVpcEndpoint('https://openapi.tenant.example')!
+    assert.ok(explicitOpenapi)
+    assert.equal(explicitOpenapi.primaryBaseUrl, 'https://openapi.tenant.example/api/v1/cloud')
+    assert.equal(explicitOpenapi.profileKey, 'vpc:tenant.example')
+
+    // Non-empty invalid VPC_ENDPOINT (such as a public SaaS URL or non-HTTP scheme) must fail closed
+    assert.throws(() => detectVpcConfig('https://api.qoder.com', {}), /VPC_ENDPOINT/u)
+    assert.throws(() => detectVpcConfig('ftp://tenant.vpc.qoder.com.cn', {}), /VPC_ENDPOINT/u)
+    await assert.rejects(
+      () => bootHarness({ vpcEndpoint: 'https://api.qoder.com', homeDir: join(tmpRoot, 'bad-vpc-cfg'), pluginRoot: REPO_ROOT }),
+      /vpcEndpoint is not a valid non-public HTTP\(S\) VPC endpoint/u,
+    )
+
+    // 2. Active `VPC_ENDPOINT` must reject mismatched explicit `baseURL`, mismatched non-SaaS `QCA_BASE_URL`, and mismatched `video_auth` `base_url`
+    const strictVpcHarness = await bootHarness(
+      {
+        tokenEnv: 'QODER_PAT',
+        homeDir: join(tmpRoot, 'strict-vpc-home'),
+        outputDir: join(tmpRoot, 'strict-vpc-out'),
+        pluginRoot: REPO_ROOT,
+      },
+      {
+        QODER_PAT: 'pt-strict-vpc-token',
+        VPC_ENDPOINT: 'https://acme-corp.vpc.qoder.com.cn',
+      },
+    )
+    try {
+      const strictRpc = strictVpcHarness.connection.routes.get('/api/qoder-video/rpc')!
+      const mismatchSaveRes = await strictRpc.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'video_auth',
+          arguments: { token: gateway.token, base_url: gateway.baseURL },
+        }),
+      }))
+      const mismatchSaveJson = await mismatchSaveRes.json() as any
+      assert.equal(mismatchSaveJson.structuredContent.ok, false)
+      assert.equal(mismatchSaveJson.structuredContent.error.code, 'video/vpc-mismatch')
+    } finally {
+      await strictVpcHarness.stop()
+    }
+
+    const mismatchedBaseHarness = await bootHarness(
+      {
+        baseURL: 'https://api.qoder.com/api/v1/cloud',
+        tokenEnv: 'QODER_PAT',
+        homeDir: join(tmpRoot, 'mismatch-base-home'),
+        pluginRoot: REPO_ROOT,
+      },
+      {
+        QODER_PAT: 'pt-strict-vpc-token',
+        VPC_ENDPOINT: 'https://acme-corp.vpc.qoder.com.cn',
+      },
+    )
+    try {
+      const mismatchRpc = mismatchedBaseHarness.connection.routes.get('/api/qoder-video/rpc')!
+      const res = await mismatchRpc.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'video_auth', arguments: {} }),
+      }))
+      const body = await res.json() as any
+      assert.equal(body.structuredContent.ok, false)
+      assert.equal(body.structuredContent.error.code, 'video/vpc-mismatch')
+    } finally {
+      await mismatchedBaseHarness.stop()
+    }
+
+    // 3. Unowned file in dedicated default session directory (`<outputDir>/<session_id>/launch-promo.mp4`) must NOT be treated as owned or overwritten
+    const unownedJob = await harness.execTool('video_create', {
+      prompt: 'Short 5s macro product reveal.',
+      duration_seconds: 5,
+    })
+    const unownedSess = gateway.sessions.get(unownedJob.sessionId)!
+    const shortBrief = String((unownedSess.postedBodies[0]?.events as any)?.[0]?.content?.[0]?.text ?? '')
+    assert.ok(shortBrief.includes('1 段'), '5s target duration should request 1 short shot instead of impossible 3-8 shots')
+
+    // Test core RPC `video_revise({ session_id, resume_only: true })` WITHOUT `instruction`
+    await harness.execTool('video_cancel', { session_id: unownedJob.sessionId })
+    const rpcRoute = harness.connection.routes.get('/api/qoder-video/rpc')!
+    const coreResumeRes = await rpcRoute.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'video_revise',
+        arguments: { session_id: unownedJob.sessionId, resume_only: true },
+      }),
+    }))
+    const coreResumeBody = await coreResumeRes.json() as any
+    assert.equal(coreResumeBody.structuredContent.ok, true, 'Core RPC video_revise should accept resume_only:true without instruction')
+    assert.equal(coreResumeBody.structuredContent.value.status, 'running')
+
+    // Test `video_status({ wait_seconds: 1, allow_auto_resume: false })` respects opt-out across polls
+    gateway.injectTransientDropForSession = unownedJob.sessionId
+    const optOutStatus = await harness.execTool('video_status', {
+      session_id: unownedJob.sessionId,
+      wait_seconds: 1,
+      allow_auto_resume: false,
+    })
+    assert.equal(optOutStatus.status, 'failed', 'allow_auto_resume:false must prevent auto-resume even when wait_seconds > 0')
+    // Active poll afterwards still recovers
+    const recoveredAfterOptOut = await harness.execTool('video_status', {
+      session_id: unownedJob.sessionId,
+      allow_auto_resume: true,
+    })
+    assert.equal(recoveredAfterOptOut.status, 'running')
+
+    const authenticCloudBytes = Buffer.from('00000018667479706d703432_AUTHENTIC_CLOUD_DELIVERABLE_BYTES', 'utf8')
+    const unownedDecoyBytes = Buffer.alloc(authenticCloudBytes.byteLength, 0x58) // exact same byte size!
+    const dedicatedSessionDir = join(tmpRoot, 'movies', unownedJob.sessionId)
+    mkdirSync(dedicatedSessionDir, { recursive: true })
+    const unownedInDefaultDir = join(dedicatedSessionDir, 'launch-promo.mp4')
+    writeFileSync(unownedInDefaultDir, unownedDecoyBytes)
+
+    gateway.completeSessionWithDeliverables(unownedJob.sessionId, authenticCloudBytes)
+
+    const statusBeforeDlRes = await rpcRoute.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'video_status', arguments: { session_id: unownedJob.sessionId } }),
+    }))
+    const statusBeforeDl = ((await statusBeforeDlRes.json()) as any).structuredContent.value
+    const mp4BeforeDl = statusBeforeDl.artifacts.find((a: any) => a.filename === 'launch-promo.mp4')
+    assert.equal(mp4BeforeDl.local_path, null, 'Unowned file in default session dir must not be reported as local_path before download')
+
+    const dlDefaultDir = await harness.execTool('video_download', { session_id: unownedJob.sessionId })
+    assert.equal(dlDefaultDir.status, 'done')
+    assert.notEqual(dlDefaultDir.latestVideoPath, unownedInDefaultDir, 'Must not reuse or clobber unowned file in default session dir')
+    assert.deepEqual(readFileSync(unownedInDefaultDir), unownedDecoyBytes)
+    assert.deepEqual(readFileSync(dlDefaultDir.latestVideoPath!), authenticCloudBytes)
+
+    // 4. `/qoder-video download` `--file` flag validation
+    const cmd = harness.commands.registered.get('qoder-video')!
+    const badFileFlag1 = await cmd.handler({ rawInput: `download ${unownedJob.sessionId} --file`, signal: AbortSignal.timeout(5_000) } as any) as any
+    assert.equal(badFileFlag1.kind, 'error')
+    assert.match(badFileFlag1.text, /Missing <file_id> after --file/u)
+    const badFileFlag2 = await cmd.handler({ rawInput: `download ${unownedJob.sessionId} --file --retry`, signal: AbortSignal.timeout(5_000) } as any) as any
+    assert.equal(badFileFlag2.kind, 'error')
+    assert.match(badFileFlag2.text, /Missing <file_id> after --file/u)
+
+    // 5. HTTP 404 on `/sessions/{id}/archive` should treat already-deleted remote session as archived and clean up local state
+    gateway.sessions.delete(unownedJob.sessionId)
+    const archived404 = await harness.execTool('video_cancel', {
+      session_id: unownedJob.sessionId,
+      archive: true,
+    })
+    assert.equal(archived404.status, 'archived')
+
+    // 6. Interactive custom-gateway `video_auth` persistence (`active_profile`) + regional `state-global-prod.json` -> `state-vpc-*.json` migration
+    const interactiveHome = join(tmpRoot, 'interactive-custom-home')
+    mkdirSync(interactiveHome, { recursive: true })
+    const migratedSess = await harness.execTool('video_create', { prompt: 'Legacy custom gateway migration test' })
+    writeFileSync(
+      join(interactiveHome, 'state-global-prod.json'),
+      JSON.stringify({
+        profile_key: 'global:prod',
+        jobs: [
+          {
+            session_id: migratedSess.sessionId,
+            title: 'Migrated Custom Gateway Job',
+            status: 'running',
+            profile_key: 'global:prod',
+            base_url: gateway.baseURL,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      }),
+    )
+
+    const interactiveHarness = await bootHarness({
+      homeDir: interactiveHome,
+      outputDir: join(tmpRoot, 'interactive-custom-out'),
+      pluginRoot: REPO_ROOT,
+    })
+    try {
+      const iRpc = interactiveHarness.connection.routes.get('/api/qoder-video/rpc')!
+      const saveCustomRes = await iRpc.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'video_auth',
+          arguments: { token: gateway.token, base_url: gateway.baseURL },
+        }),
+      }))
+      const saveCustomVal = ((await saveCustomRes.json()) as any).structuredContent.value
+      assert.equal(saveCustomVal.configured, true)
+      assert.equal(saveCustomVal.is_vpc, true)
+      assert.equal(saveCustomVal.base_url, gateway.baseURL)
+
+      const migratedList = await interactiveHarness.execTool('video_list', { limit: 10 })
+      assert.ok(
+        migratedList.jobs.some((j: any) => j.sessionId === migratedSess.sessionId),
+        'Pre-upgrade custom-baseURL job in state-global-prod.json should migrate into state-vpc-*.json',
+      )
+
+      const clearCustomRes = await iRpc.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'video_auth', arguments: { clear: true } }),
+      }))
+      const clearCustomVal = ((await clearCustomRes.json()) as any).structuredContent.value
+      assert.equal(clearCustomVal.configured, false)
+    } finally {
+      await interactiveHarness.stop()
+    }
   })
 })

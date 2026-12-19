@@ -366,9 +366,9 @@
     padding-right: 4px;
     transition: background .12s;
   }
-  .sb-task-row:hover { background: rgba(20, 20, 19, 0.055); }
+  .sb-task-row:hover, .sb-task-row.ctx-open { background: rgba(20, 20, 19, 0.055); }
   .sb-task-row.active { background: rgba(20, 20, 19, 0.08); }
-  [data-theme="dark"] .sb-task-row:hover { background: rgba(255, 255, 255, 0.06); }
+  [data-theme="dark"] .sb-task-row:hover, [data-theme="dark"] .sb-task-row.ctx-open { background: rgba(255, 255, 255, 0.06); }
   [data-theme="dark"] .sb-task-row.active { background: rgba(255, 255, 255, 0.10); }
 
   .sb-task-btn {
@@ -430,10 +430,88 @@
     flex-shrink: 0;
     transition: opacity .12s, background .12s, color .12s;
   }
-  .sb-task-row:hover .sb-row-act, .sb-row-act.always { opacity: 1; }
+  .sb-task-row:hover .sb-row-act, .sb-task-row.ctx-open .sb-row-act, .sb-row-act.always { opacity: 1; }
   .sb-row-act:hover { background: var(--panel); color: var(--heading); }
   .sb-row-act.danger { color: var(--danger); font-weight: 600; }
   .sb-row-act.danger:hover { background: var(--danger-soft); }
+
+  /* 会话右键菜单与轻量反馈提示（对齐 Qoder Desktop 侧边栏任务操作菜单） */
+  .task-ctx-menu {
+    position: fixed;
+    z-index: 3200;
+    min-width: 156px;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-pop);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    user-select: none;
+  }
+  .task-ctx-item {
+    width: 100%;
+    min-height: 30px;
+    padding: 5px 10px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.8px;
+    line-height: 18px;
+    color: var(--text);
+    text-align: left;
+    white-space: nowrap;
+    transition: background .1s, color .1s;
+  }
+  .task-ctx-item svg.emi {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--text-2);
+    vertical-align: 0;
+  }
+  .task-ctx-item:hover, .task-ctx-item:focus-visible {
+    background: var(--chip-bg);
+    color: var(--heading);
+    outline: none;
+  }
+  .task-ctx-item:hover svg.emi, .task-ctx-item:focus-visible svg.emi {
+    color: var(--heading);
+  }
+
+  .app-toast {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 3300;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: min(420px, calc(100vw - 32px));
+    padding: 7px 13px;
+    border-radius: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-pop);
+    font-size: 12.8px;
+    line-height: 18px;
+    font-weight: 500;
+    color: var(--heading);
+    pointer-events: none;
+  }
+  .app-toast-ic {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--status-ok);
+  }
+  .app-toast.is-err .app-toast-ic { color: var(--danger); }
 
   .sb-foot {
     margin-top: 8px;
@@ -701,6 +779,16 @@
 .spec-bar { position: relative; display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; margin-top: 4px; }
   .bubble-specs { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
   .user-msg { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; max-width: 100%; }
+  .user-msg-time {
+    font-family: var(--config-font-sans);
+    font-size: 12px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+    user-select: none;
+  }
   .spec-chip {
     font-family: var(--mono); font-size: 12px; padding: 0;
     background: transparent; color: var(--token-color-text-secondary);
@@ -796,7 +884,20 @@
   .agent-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; }
   .agent-text { color: var(--text); font-size: var(--font-size-sm); line-height: var(--font-size-sm--line-height); min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
   .agent-text p { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+  .agent-text p:last-child { margin-bottom: 0; }
   .agent-text code { font-family: var(--config-font-mono); font-size: var(--font-size-xs); line-height: var(--font-size-xs--line-height); background: var(--chip-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; word-break: break-all; }
+  .turn-result-time {
+    font-family: var(--config-font-sans);
+    font-size: 12px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+    color: var(--muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    user-select: none;
+  }
+  .wd-title .turn-result-time { margin-top: 0; }
 
   /* 阶段折叠手风琴卡片（Milestone Group） */
   .milestone-card {
@@ -1222,7 +1323,7 @@
   .send-pill:disabled { opacity: 0.32; cursor: not-allowed; }
 
   .hist-row-wrap { display: flex; align-items: center; gap: 4px; border-radius: 9px; padding-right: 4px; }
-  .hist-row-wrap:hover { background: var(--panel-subtle); }
+  .hist-row-wrap:hover, .hist-row-wrap.ctx-open { background: var(--panel-subtle); }
   .hist-row-wrap.active { background: var(--token-color-fill-secondary); }
   .hist-row-wrap .hist-item:hover, .hist-row-wrap .hist-item.active { background: transparent; }
   .hist-act {
@@ -2064,9 +2165,9 @@
           </div>
         </div>
         <div>
-          <div class="pop-label" id="specDurLabel" style="margin-bottom:6px">目标时长</div>
+          <div class="pop-label" id="specDurLabel" style="margin-bottom:6px">目标时长（未指定默认 15s）</div>
           <div class="opt-grid" style="grid-template-columns:repeat(6,1fr)">
-            <button class="opt-btn on" data-dur="">自动</button>
+            <button class="opt-btn on" data-dur="" title="自动识别正文时长，未指定时默认 15s">自动</button>
             <button class="opt-btn" data-dur="10">10s</button>
             <button class="opt-btn" data-dur="15">15s</button>
             <button class="opt-btn" data-dur="30">30s</button>
@@ -2197,6 +2298,17 @@
   </section>
     </div>
   </main>
+</div>
+
+<div class="task-ctx-menu hidden" id="taskCtxMenu" role="menu" aria-orientation="vertical">
+  <button type="button" class="task-ctx-item" id="taskCtxCopyIdBtn" role="menuitem" data-chat-session-action="copyId">
+    <svg class="emi" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.9998 6V3C6.9998 2.44772 7.44752 2 7.9998 2H19.9998C20.5521 2 20.9998 2.44772 20.9998 3V17C20.9998 17.5523 20.5521 18 19.9998 18H16.9998V20.9991C16.9998 21.5519 16.5499 22 15.993 22H4.00666C3.45059 22 3 21.5554 3 20.9991L3.0026 7.00087C3.0027 6.44811 3.45264 6 4.00942 6H6.9998ZM5.00242 8L5.00019 20H14.9998V8H5.00242ZM8.9998 6H16.9998V16H18.9998V4H8.9998V6Z"/></svg>
+    <span id="taskCtxCopyIdText">复制任务 ID</span>
+  </button>
+</div>
+<div class="app-toast hidden" id="appToast" role="status" aria-live="polite">
+  <span class="app-toast-ic" id="appToastIcon" aria-hidden="true"></span>
+  <span id="appToastText"></span>
 </div>
 
 <script id="hl-kernel">
@@ -3098,6 +3210,8 @@ var MODE_NAME_MAP = {
     pollTimer: null,
     liveTickTimer: null,
     jobOpSeq: 0,
+    workspaceSeq: 0,
+    drafts: new Map(),
     lastPollOkAt: 0,
     lastWatchdogTier: 0,
     retrying: false,
@@ -3120,6 +3234,8 @@ var MODE_NAME_MAP = {
     hostDisplayMode: "",
     hostAvailableModes: [],
     bgPollTimer: null,
+    ctxMenuJobId: "",
+    toastTimer: null,
     wb: {
       sessionId: "",
       loading: false,
@@ -3298,7 +3414,7 @@ var MODE_NAME_MAP = {
       "剪辑改片": "剪輯改片",
       "描述你想生成的动态视频，或挂载本地片段交由云端剪辑组装…": "描述你想產生的動態影片，或掛載本機片段交由雲端剪輯組裝…",
       "正在制作中… 输入补充要求可无缝插话，或点「打断重调」立即改方向": "正在製作中… 輸入補充要求可無縫插話，或點「打斷重調」立即改方向",
-      "已生成的云端工程与镜头完好保留，输入「继续」或补充修改要求即可从断点接着完成…": "已產生的雲端專案與鏡頭完好保留，輸入「繼續」或補充修改要求即可從斷點接著完成…",
+      "输入修改要求，继续当前工程并优先复用可用镜头…": "輸入修改要求，繼續目前專案並優先沿用可用鏡頭…",
       "继续在同一工程改片：如「前 4 秒加密切镜节奏」「替换片尾口号」…": "繼續在同一專案改片：如「前 4 秒加密切鏡節奏」「替換片尾口號」…",
       "把想法交给云端导演，剪出真动态视频。": "把想法交給雲端導演，剪出真動態影片。",
       "左侧以阶段卡片清晰呈现构思、逐帧渲染与 FFmpeg 多镜混剪进度；右侧工作台实时同步云端沙箱画面，并支持不限体积流式审片。": "左側以階段卡片清晰呈現構思、VideoGen 鏡頭產生與 FFmpeg 多鏡混剪進度；右側工作台即時同步雲端沙箱畫面，並支援不限檔案大小串流審片。",
@@ -3593,7 +3709,7 @@ var MODE_NAME_MAP = {
       "剪辑改片": "편집 수정",
       "描述你想生成的动态视频，或挂载本地片段交由云端剪辑组装…": "만들고 싶은 다이내믹 비디오를 설명하거나 로컬 클립을 첨부하여 클라우드 편집을 맡겨 보세요…",
       "正在制作中… 输入补充要求可无缝插话，或点「打断重调」立即改方向": "클라우드 제작 중… 추가 요청을 입력해 이어서 반영하거나 '즉시 전환'으로 방향을 바꿀 수 있습니다",
-      "已生成的云端工程与镜头完好保留，输入「继续」或补充修改要求即可从断点接着完成…": "생성된 클라우드 프로젝트와 샷이 보존되어 있습니다. '계속' 또는 수정 요청을 입력하면 이어서 완료합니다…",
+      "输入修改要求，继续当前工程并优先复用可用镜头…": "수정 요청을 입력하면 현재 프로젝트에서 사용 가능한 장면을 우선 재사용합니다…",
       "继续在同一工程改片：如「前 4 秒加密切镜节奏」「替换片尾口号」…": "동일 프로젝트에서 계속 수정: 예) '첫 4초 컷 전환을 더 빠르게', '엔딩 슬로건 변경'…",
       "把想法交给云端导演，剪出真动态视频。": "아이디어를 클라우드 디렉터에게 맡기고 생동감 있는 비디오를 완성하세요.",
       "左侧以阶段卡片清晰呈现构思、逐帧渲染与 FFmpeg 多镜混剪进度；右侧工作台实时同步云端沙箱画面，并支持不限体积流式审片。": "왼쪽에서 스토리보드·VideoGen 샷 생성·FFmpeg 멀티트랙 편집 과정을 확인하고, 오른쪽 스튜디오에서 용량 제한 없는 스트리밍 미리보기와 프레임 정밀 편집을 수행합니다.",
@@ -3962,6 +4078,9 @@ var MODE_NAME_MAP = {
     }
     if (S.locale === "zh-HK") {
       return raw
+        .replace(/^VideoGen 多镜并行渲染中（并行\s*(\d+)\s*镜，排队\s*(\d+)\s*镜，已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen 多鏡並行渲染中（並行 $1 鏡，排隊 $2 鏡，已完成 $3/$4 鏡）")
+        .replace(/^VideoGen 多镜并行渲染中（并行\s*(\d+)\s*镜，已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen 多鏡並行渲染中（並行 $1 鏡，已完成 $2/$3 鏡）")
+        .replace(/^VideoGen 多镜并行渲染中（最后\s*1\s*镜收尾，已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen 多鏡並行渲染中（最後 1 鏡收尾，已完成 $1/$2 鏡）")
         .replace(/^VideoGen 云端渲染中（已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen 雲端渲染中（已完成 $1/$2 鏡）")
         .replace(/^VideoGen AI 视频生成/, "VideoGen AI 影片產生")
         .replace(/^VideoGen 生成镜头\s*/, "VideoGen 產生鏡頭 ")
@@ -3974,6 +4093,9 @@ var MODE_NAME_MAP = {
     }
     if (S.locale === "ko-KR") {
       return raw
+        .replace(/^VideoGen 多镜并行渲染中（并行\s*(\d+)\s*镜，排队\s*(\d+)\s*镜，已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen 멀티샷 병렬 렌더링 중 (병렬 $1샷, 대기 $2샷, $3/$4 완료)")
+        .replace(/^VideoGen 多镜并行渲染中（并行\s*(\d+)\s*镜，已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen 멀티샷 병렬 렌더링 중 (병렬 $1샷, $2/$3 샷 완료)")
+        .replace(/^VideoGen 多镜并行渲染中（最后\s*1\s*镜收尾，已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen 멀티샷 병렬 렌더링 중 (마지막 1샷 진행, $1/$2 샷 완료)")
         .replace(/^VideoGen 云端渲染中（已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen 클라우드 렌더링 중 ($1/$2 샷 완료)")
         .replace(/^VideoGen AI 视频生成/, "VideoGen AI 비디오 생성")
         .replace(/^VideoGen 生成镜头\s*/, "VideoGen 샷 생성 ")
@@ -3985,6 +4107,9 @@ var MODE_NAME_MAP = {
         .replace(/^切镜转场 #/, "컷 전환 #");
     }
     return raw
+      .replace(/^VideoGen 多镜并行渲染中（并行\s*(\d+)\s*镜，排队\s*(\d+)\s*镜，已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen parallel rendering ($1 active, $2 queued, $3/$4 done)")
+      .replace(/^VideoGen 多镜并行渲染中（并行\s*(\d+)\s*镜，已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen parallel rendering ($1 active, $2/$3 shots done)")
+      .replace(/^VideoGen 多镜并行渲染中（最后\s*1\s*镜收尾，已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen parallel rendering (final shot active, $1/$2 shots done)")
       .replace(/^VideoGen 云端渲染中（已完成\s*(\d+)\/(\d+)\s*镜）$/, "VideoGen cloud rendering ($1/$2 shots done)")
       .replace(/^VideoGen AI 视频生成/, "VideoGen AI Video Generation")
       .replace(/^VideoGen 生成镜头\s*/, "VideoGen Shot ")
@@ -4079,7 +4204,10 @@ var MODE_NAME_MAP = {
     setTxt("specAspectLabel", "画幅比例", "Aspect Ratio");
     setTxt("specResLabel", "清晰度分辨率", "Output Resolution");
     setTxt("specFpsLabel", "帧率（决定序列帧密度与丝滑度）", "Frame Rate (Smoothness & Frame Density)");
-    setTxt("specDurLabel", "目标时长", "Target Duration");
+    var durLblEl = $("specDurLabel");
+    if (durLblEl) durLblEl.textContent = L4("目标时长（未指定默认 15s）", "Target Duration (default 15s)", "目標時長（未指定預設 15s）", "목표 길이 (미지정 시 기본 15초)");
+    var autoDurBtn = document.querySelector('#specPop [data-dur=""]');
+    if (autoDurBtn) autoDurBtn.title = L4("自动识别正文时长，未指定时默认 15s", "Follows prompt duration; defaults to 15s if unspecified", "自動識別正文時長，未指定時預設 15s", "프롬프트 길이를 따르며 미지정 시 기본 15초");
     setSelTxt('#specPop [data-aspect="16:9"]', "16:9 横屏", "16:9 Landscape");
     setSelTxt('#specPop [data-aspect="9:16"]', "9:16 竖屏", "9:16 Vertical");
     setSelTxt('#specPop [data-aspect="1:1"]', "1:1 方屏", "1:1 Square");
@@ -4137,6 +4265,8 @@ var MODE_NAME_MAP = {
     setTxt("tabAssetsText", "产物库", "Assets");
     setAttr("stepPrev", "title", "上一步", "Previous step");
     setAttr("stepNext", "title", "下一步", "Next step");
+    var copyIdTxtEl = $("taskCtxCopyIdText");
+    if (copyIdTxtEl) copyIdTxtEl.textContent = L4("复制任务 ID", "Copy task ID", "複製任務 ID", "작업 ID 복사");
     if (typeof renderComposerPills === "function" && S.booted) renderComposerPills();
   }
 
@@ -4336,11 +4466,28 @@ var MODE_NAME_MAP = {
   async function callTool(name, args, timeoutMs) {
     var r = await rpc("tools/call", { name: name, arguments: args || {} }, timeoutMs);
     if (r && r.structuredContent && r.structuredContent.ok) return r.structuredContent.value;
-    throw new Error((r && r.structuredContent && r.structuredContent.error && r.structuredContent.error.message) || L("操作失败", "Operation failed"));
+    var failure = r && r.structuredContent && r.structuredContent.error;
+    var err = new Error((failure && failure.message) || L("操作失败", "Operation failed"));
+    if (failure) err.code = failure.code;
+    throw err;
   }
 
-  function showErr(msg) { $("errText").textContent = msg; $("errBanner").classList.remove("hidden"); }
-  $("errClose").onclick = function () { $("errBanner").classList.add("hidden"); };
+  function showErr(msg, source) {
+    var banner = $("errBanner");
+    $("errText").textContent = msg;
+    if (banner) {
+      banner.dataset.source = source || "";
+      banner.classList.remove("hidden");
+    }
+  }
+  function clearErrBySource(source) {
+    var banner = $("errBanner");
+    if (banner && (!source || banner.dataset.source === source)) {
+      banner.dataset.source = "";
+      banner.classList.add("hidden");
+    }
+  }
+  $("errClose").onclick = function () { clearErrBySource(""); };
 
   function currentJob() {
     return S.jobs.find(function (j) { return j.session_id === S.current; }) || null;
@@ -4401,33 +4548,21 @@ var MODE_NAME_MAP = {
   function jobWatchdogState(job, nowMs) {
     if (!job || job.status !== "running") return { tier: 0, sec: 0, startMs: 0, noSteps: false };
     var now = nowMs || Date.now();
-    var steps = toolStepsOf(job);
-    var maxStepSec = 0;
-    var oldestLiveStart = 0;
-    steps.forEach(function (st) {
-      if (st.done || st.interrupted) return;
-      var info = stepTimingInfo(st, job, now);
-      if (info && info.sec >= maxStepSec) {
-        maxStepSec = info.sec;
-        oldestLiveStart = info.startMs;
+    // A batch can declare several shots together and execute them serially.
+    // Count inactivity since the most recent real event, never since the oldest queued shot.
+    var startMs = parseIsoMs(job.last_submit_at) || parseIsoMs(job.created_at);
+    var hasStep = false;
+    (job.transcript || []).forEach(function (item) {
+      if (item.kind === "tool") {
+        hasStep = true;
+        startMs = Math.max(startMs, parseIsoMs(item.started_at), parseIsoMs(item.ended_at));
+      } else if (item.kind === "artifact" || item.kind === "agent" || item.kind === "thinking" || item.kind === "user") {
+        startMs = Math.max(startMs, parseIsoMs(item.at));
       }
     });
-    var actStart = parseIsoMs(job.active_activity && job.active_activity.started_at) ||
-                   parseIsoMs(job.last_submit_at) ||
-                   parseIsoMs(job.created_at);
-    var actSec = actStart ? Math.max(0, Math.floor((now - actStart) / 1000)) : 0;
-    var effSec = maxStepSec > 0 ? maxStepSec : actSec;
-    var effStart = oldestLiveStart || actStart || now;
-    if (!steps.length && actSec >= 180) {
-      return { tier: 2, sec: actSec, startMs: effStart, noSteps: true };
-    }
-    if (effSec >= 600) {
-      return { tier: 2, sec: effSec, startMs: effStart, noSteps: false };
-    }
-    if (effSec >= 240) {
-      return { tier: 1, sec: effSec, startMs: effStart, noSteps: false };
-    }
-    return { tier: 0, sec: effSec, startMs: effStart, noSteps: !steps.length };
+    var sec = startMs ? Math.max(0, Math.floor((now - startMs) / 1000)) : 0;
+    return { tier: sec >= 600 ? 2 : sec >= 240 || (!hasStep && sec >= 180) ? 1 : 0,
+      sec: sec, startMs: startMs, noSteps: !hasStep };
   }
   function ensureLiveTicker() {
     var job = currentJob();
@@ -4535,7 +4670,126 @@ var MODE_NAME_MAP = {
   }
 
   /* ---------- 顶栏与浮层控制 ---------- */
+  function copyTaskIdLabel() {
+    return L4("复制任务 ID", "Copy task ID", "複製任務 ID", "작업 ID 복사");
+  }
+  function copyTaskIdOkLabel() {
+    return L4("已复制任务 ID", "Task ID copied", "已複製任務 ID", "작업 ID를 복사했습니다");
+  }
+  function copyTaskIdErrLabel() {
+    return L4("任务 ID 未复制，请稍后重试。", "The task ID was not copied. Try again later.", "任務 ID 未複製，請稍後重試。", "작업 ID를 복사하지 못했습니다. 나중에 다시 시도하세요.");
+  }
+
+  function showToast(msg, isErr) {
+    var toastEl = $("appToast");
+    var iconEl = $("appToastIcon");
+    var txtEl = $("appToastText");
+    if (!toastEl || !txtEl) return;
+    if (S.toastTimer) { clearTimeout(S.toastTimer); S.toastTimer = null; }
+    toastEl.classList.toggle("is-err", !!isErr);
+    if (iconEl) {
+      iconEl.innerHTML = isErr
+        ? '<svg width="15" height="15" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6"/><path d="M10 6.4v4.4M10 13.6h.01" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>'
+        : '<svg width="15" height="15" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6"/><path d="m6.8 10.2 2.1 2.1 4.4-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    }
+    txtEl.textContent = msg;
+    toastEl.classList.remove("hidden");
+    S.toastTimer = setTimeout(function () {
+      toastEl.classList.add("hidden");
+      S.toastTimer = null;
+    }, 2000);
+  }
+
+  async function copyTextToClipboard(text) {
+    var str = String(text || "");
+    if (!str) return false;
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(str);
+        return true;
+      } catch (e) { /* 受限沙箱 iframe 回退至 execCommand */ }
+    }
+    if (typeof document === "undefined" || !document.body || typeof document.createElement !== "function") return false;
+    var prevFocus = document.activeElement;
+    var ta = document.createElement("textarea");
+    ta.value = str;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    var ok = false;
+    try {
+      ta.focus();
+      ta.select();
+      if (typeof ta.setSelectionRange === "function") ta.setSelectionRange(0, str.length);
+      ok = !!(typeof document.execCommand === "function" && document.execCommand("copy"));
+    } catch (e2) {
+      ok = false;
+    }
+    if (ta.parentNode) ta.parentNode.removeChild(ta);
+    if (prevFocus && typeof prevFocus.focus === "function") {
+      try { prevFocus.focus(); } catch (e3) {}
+    }
+    return ok;
+  }
+
+  function syncCtxOpenRows() {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-job-row]"), function (el) {
+      el.classList.toggle("ctx-open", Boolean(S.ctxMenuJobId && el.dataset.jobRow === S.ctxMenuJobId));
+    });
+  }
+
+  function closeTaskContextMenu() {
+    if (!S.ctxMenuJobId) {
+      var m = $("taskCtxMenu");
+      if (m) m.classList.add("hidden");
+      return;
+    }
+    S.ctxMenuJobId = "";
+    var menuEl = $("taskCtxMenu");
+    if (menuEl) menuEl.classList.add("hidden");
+    syncCtxOpenRows();
+  }
+
+  function openTaskContextMenu(sessionId, clientX, clientY, anchorEl) {
+    var sid = String(sessionId || "").trim();
+    if (!sid) return;
+    var menuEl = $("taskCtxMenu");
+    if (!menuEl) return;
+    closeAllPops();
+    S.ctxMenuJobId = sid;
+    var txtEl = $("taskCtxCopyIdText");
+    if (txtEl) txtEl.textContent = copyTaskIdLabel();
+    syncCtxOpenRows();
+    menuEl.classList.remove("hidden");
+
+    var x = Number(clientX) || 0;
+    var y = Number(clientY) || 0;
+    if (!x && !y && anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
+      var ar = anchorEl.getBoundingClientRect();
+      x = Math.round(ar.left + Math.min(48, Math.max(12, ar.width * 0.25)));
+      y = Math.round(ar.bottom - 4);
+    }
+    var menuW = menuEl.offsetWidth || 164;
+    var menuH = menuEl.offsetHeight || 38;
+    var vw = (typeof window !== "undefined" && window.innerWidth) ? window.innerWidth : 1280;
+    var vh = (typeof window !== "undefined" && window.innerHeight) ? window.innerHeight : 800;
+    var left = Math.max(8, Math.min(Math.round(x), vw - menuW - 8));
+    var top = Math.max(8, Math.min(Math.round(y), vh - menuH - 8));
+    menuEl.style.left = left + "px";
+    menuEl.style.top = top + "px";
+
+    var copyBtn = $("taskCtxCopyIdBtn");
+    if (copyBtn && typeof copyBtn.focus === "function") {
+      try { copyBtn.focus({ preventScroll: true }); } catch (e) { copyBtn.focus(); }
+    }
+  }
+
   function closeAllPops() {
+    closeTaskContextMenu();
     ["histPanel", "authPanel", "videoModelPop", "modelPop", "resPop", "specPop", "modePop", "assetPop", "skillPop"].forEach(function (id) { var el = $(id); if (el) el.classList.add("hidden"); });
     ["videoModelPill", "modelPill", "resPill", "specPill", "modePill", "assetPill", "skillPill"].forEach(function (id) { var el = $(id); if (el) el.classList.remove("active"); });
   }
@@ -4714,20 +4968,123 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
     return pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
   }
 
+  function fmtMessageTime(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    if (S.hostTimeZone && typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+      try {
+        var parts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: S.hostTimeZone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false
+        }).formatToParts(d);
+        var map = {};
+        for (var i = 0; i < parts.length; i++) map[parts[i].type] = parts[i].value;
+        var hh = map.hour === "24" ? "00" : map.hour;
+        if (map.year && map.month && map.day && hh && map.minute) {
+          return map.year + "-" + map.month + "-" + map.day + " " + hh + ":" + map.minute;
+        }
+      } catch (e) { /* fallback to browser local time */ }
+    }
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+
+  function annotateTurnFinalTimestamps(blocks, job) {
+    if (!Array.isArray(blocks) || !blocks.length) return "";
+    var turnStarts = [];
+    blocks.forEach(function (bk, idx) {
+      if (bk.kind === "user" && (idx === 0 || !bk.steered || bk.interrupted)) {
+        turnStarts.push(idx);
+      }
+    });
+    if (!turnStarts.length || turnStarts[0] !== 0) {
+      turnStarts.unshift(0);
+    }
+    var lastTurnTerminalAt = "";
+    for (var t = 0; t < turnStarts.length; t++) {
+      var startIdx = turnStarts[t];
+      var endIdx = (t + 1 < turnStarts.length) ? (turnStarts[t + 1] - 1) : (blocks.length - 1);
+      var isLastTurn = t === turnStarts.length - 1;
+      var isTurnCompleted = !isLastTurn || Boolean(job && job.status && job.status !== "running");
+      if (!isTurnCompleted) continue;
+
+      var bestMs = 0;
+      var bestIso = "";
+      var considerIso = function (cand) {
+        if (!cand) return;
+        var ms = parseIsoMs(cand);
+        if (ms > 0 && ms >= bestMs) {
+          bestMs = ms;
+          bestIso = cand;
+        } else if (!bestIso) {
+          bestIso = cand;
+        }
+      };
+      var targetIdx = -1;
+      for (var i = startIdx; i <= endIdx; i++) {
+        var bk = blocks[i];
+        if (!bk || bk.kind === "user") continue;
+        if (bk.at) considerIso(bk.at);
+        if (bk.kind === "milestone" && Array.isArray(bk.steps)) {
+          bk.steps.forEach(function (st) {
+            considerIso(st.ended_at || st.started_at);
+          });
+        }
+        if (bk.kind === "agent" || bk.kind === "artifact" || bk.kind === "milestone" || bk.kind === "error") {
+          targetIdx = i;
+        }
+      }
+      if (isLastTurn && !bestIso && job) {
+        considerIso(job.updated_at || job.cancel_requested_at || job.last_submit_at || job.created_at);
+      }
+      if (isLastTurn) {
+        lastTurnTerminalAt = bestIso;
+        if (job && (job.status === "cancelled" || job.status === "failed")) {
+          // 终止或失败态在信息流最底部会渲染专属恢复卡片，时间统一落在该恢复卡片标题右侧，避免重复
+          continue;
+        }
+      }
+      if (targetIdx >= 0 && bestIso) {
+        var targetBk = blocks[targetIdx];
+        targetBk._finalReplyAt = (targetBk.kind === "agent" && targetBk.at) ? targetBk.at : bestIso;
+      }
+    }
+    return lastTurnTerminalAt;
+  }
+
+  function isStopping(job) {
+    return !!job && (S.stopping === job.session_id || !!job.cancel_pending);
+  }
+
+  function stopLabel(job) {
+    return isStopping(job) ? L("终止中…", "Stopping…") : L("终止", "Stop");
+  }
+
+  function stopHint() {
+    return L4("正在等待云端确认停止，完成后可继续原工程。", "Waiting for the cloud to stop. You can resume this project afterwards.", "正在等待雲端確認停止，完成後可繼續原專案。", "클라우드의 중지 확인을 기다리고 있습니다. 중지 후 프로젝트를 계속할 수 있습니다.");
+  }
+
   function renderSidebarRow(j) {
     var isAct = j.session_id === S.current;
     var isRun = j.status === "running";
     var timeStr = fmtLocalTime(j.updated_at || j.created_at);
     var credStr = fmtCredits(j.credits_used);
     var credSuffix = credStr ? (" · ⚡ " + credStr + " Credits") : "";
-    var subText = isRun
+    var subText = isStopping(j) ? stopLabel(j) : isRun
       ? (((j.stage && j.stage.label) ? trText(j.stage.label) : L("云端制作中…", "Rendering in cloud…")) + credSuffix)
       : ((STATUS_TEXT[j.status] || j.status) + credSuffix + (timeStr ? " · " + timeStr : ""));
     var actHtml = isRun
-      ? '<button type="button" class="sb-row-act danger always" data-stop-job="' + esc(j.session_id) + '" title="' + L("立即终止该任务", "Stop this job immediately") + '">■</button>'
+      ? '<button type="button" class="sb-row-act danger always" data-stop-job="' + esc(j.session_id) + '"' +
+        (isStopping(j) ? ' disabled' : '') + ' title="' + (isStopping(j) ? stopLabel(j) : L("立即终止该任务", "Stop this job immediately")) + '">■</button>'
       : '<button type="button" class="sb-row-act" data-archive-job="' + esc(j.session_id) + '" title="' + L("归档并从列表移除", "Archive and remove from list") + '">✕</button>';
+    var isCtx = j.session_id === S.ctxMenuJobId;
     var rowTip = (j.title || j.session_id) + "\n" + j.session_id + (credStr ? "\n⚡ " + credStr + " Credits" : "");
-    return '<div class="sb-task-row' + (isAct ? " active" : "") + '">' +
+    return '<div class="sb-task-row' + (isAct ? " active" : "") + (isCtx ? " ctx-open" : "") + '" data-job-row="' + esc(j.session_id) + '">' +
       '<button type="button" class="sb-task-btn" data-open-job="' + esc(j.session_id) + '" title="' + esc(rowTip) + '">' +
       '<span class="sb-dot ' + esc(j.status || "running") + '"></span>' +
       '<div class="sb-task-body">' +
@@ -4738,24 +5095,39 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
 
   function bindJobListEvents(root) {
     if (!root) return;
+    Array.prototype.forEach.call(root.querySelectorAll("[data-job-row]"), function (row) {
+      row.oncontextmenu = function (e) {
+        var sid = row.dataset.jobRow;
+        if (!sid) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openTaskContextMenu(sid, e.clientX, e.clientY, row);
+      };
+    });
     Array.prototype.forEach.call(root.querySelectorAll("[data-open-job]"), function (b) {
       b.onclick = function () { closeAllPops(); selectJob(b.dataset.openJob); };
     });
     Array.prototype.forEach.call(root.querySelectorAll("[data-stop-job]"), function (b) {
-      b.onclick = function (e) { e.stopPropagation(); terminateJob(b.dataset.stopJob, false); };
+      b.onclick = function (e) { e.stopPropagation(); closeTaskContextMenu(); terminateJob(b.dataset.stopJob, false); };
     });
     Array.prototype.forEach.call(root.querySelectorAll("[data-archive-job]"), function (b) {
-      b.onclick = function (e) { e.stopPropagation(); terminateJob(b.dataset.archiveJob, true); };
+      b.onclick = function (e) { e.stopPropagation(); closeTaskContextMenu(); terminateJob(b.dataset.archiveJob, true); };
     });
   }
 
   function renderNav() {
     var a = S.auth || {};
-    var regLabel = a.region === "cn"
-      ? L("国内版 qoder.cn", "China qoder.cn")
-      : L("国际版 qoder.com", "Global qoder.com");
-    var shortReg = (a.region === "cn" ? L("国内版", "CN") : L("国际版", "Global")) + (a.env === "test" ? L("·测", "·Test") : "");
-    var envTag = a.env === "test" ? L(" · 测试", " · Test") : "";
+    var isVpc = Boolean(a.is_vpc || a.region === "vpc");
+    var vpcDom = a.vpc_domain || a.region_domain || "";
+    var regLabel = isVpc
+      ? (vpcDom ? ("VPC · " + vpcDom) : L4("VPC 专有版", "VPC Edition", "VPC 專有版", "VPC 에디션"))
+      : (a.region === "cn"
+        ? L("国内版 qoder.cn", "China qoder.cn")
+        : L("国际版 qoder.com", "Global qoder.com"));
+    var shortReg = isVpc
+      ? "VPC"
+      : ((a.region === "cn" ? L("国内版", "CN") : L("国际版", "Global")) + (a.env === "test" ? L("·测", "·Test") : ""));
+    var envTag = (!isVpc && a.env === "test") ? L(" · 测试", " · Test") : "";
     $("regionBadge").textContent = regLabel + envTag;
     var connText = a.configured
       ? (a.kind === "sdk" ? L("Qoder 登录态", "Qoder Login") : (trText(a.masked) || L("已连接", "Connected")))
@@ -4845,13 +5217,14 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
 
     $("histPanel").innerHTML = S.jobs.length
       ? S.jobs.map(function (j) {
-          var cls = j.session_id === S.current ? " active" : "";
-          var st = STATUS_TEXT[j.status] || j.status;
+          var cls = (j.session_id === S.current ? " active" : "") + (j.session_id === S.ctxMenuJobId ? " ctx-open" : "");
+          var st = isStopping(j) ? stopLabel(j) : (STATUS_TEXT[j.status] || j.status);
           var hCred = fmtCredits(j.credits_used);
           var actBtn = j.status === "running"
-            ? '<button class="hist-act danger" data-stop-job="' + esc(j.session_id) + '" title="' + L("立即终止该任务", "Stop this job") + '">■ ' + L("终止", "Stop") + '</button>'
+            ? '<button class="hist-act danger" data-stop-job="' + esc(j.session_id) + '"' +
+              (isStopping(j) ? ' disabled' : '') + '>■ ' + stopLabel(j) + '</button>'
             : '<button class="hist-act" data-archive-job="' + esc(j.session_id) + '" title="' + L("归档并移除该记录", "Archive and remove") + '">✕</button>';
-          return '<div class="hist-row-wrap' + cls + '">' +
+          return '<div class="hist-row-wrap' + cls + '" data-job-row="' + esc(j.session_id) + '">' +
             '<button class="hist-item" style="flex:1;min-width:0" data-open-job="' + esc(j.session_id) + '">' +
             '<div class="hi-body"><div class="hi-title">' + esc(j.title || j.session_id) + '</div>' +
             '<div class="hi-meta">' + esc(j.session_id) + (hCred ? " · ⚡ " + esc(hCred) + " Credits" : "") + " · " + esc(fmtLocalTime(j.updated_at || j.created_at)) + '</div></div>' +
@@ -4883,7 +5256,7 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
     $("specPillText").textContent = S.aspect + (hasCustomDur ? "·" + S.dur + "s" : (hasCustomFps ? "·" + S.fps + "fps" : ""));
     $("specPill").classList.toggle("has-val", S.aspect !== "16:9" || hasCustomFps || hasCustomDur);
     $("specPill").title = L("设置画幅、分辨率、帧率与时长", "Set aspect ratio, resolution, frame rate, and duration") +
-      " (" + S.aspect + " · " + normRes(S.resolution) + " · " + S.fps + "fps · " + (S.dur ? S.dur + "s" : L("自动时长", "Auto")) + ")";
+      " (" + S.aspect + " · " + normRes(S.resolution) + " · " + S.fps + "fps · " + (S.dur ? S.dur + "s" : L4("自动 · 默认 15s", "Auto · default 15s", "自動 · 預設 15s", "자동 · 기본 15초")) + ")";
 
     var styleVal = $("styleField") ? $("styleField").value.trim() : "";
     var isDefaultMode = S.mode === "auto" && !styleVal;
@@ -4917,12 +5290,13 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
     $("assetPill").classList.toggle("has-val", assetCount > 0);
     $("assetPillText").textContent = assetCount > 0 ? String(assetCount) : "";
     var canSubmitNow = hasDraft || (!isNew && S.assets.length > 0);
-    var busyDisabled = S.sending || hasUploading || S.uploadingSkill || !canSubmitNow;
-    var showSteerControls = isRunning && canSubmitNow;
+    var busyDisabled = S.sending || S.stopping || hasUploading || S.uploadingSkill || !canSubmitNow ||
+      Boolean(job && (job.terminated || job.cancel_pending));
+    var showSteerControls = isRunning && !isStopping(job) && canSubmitNow;
     $("composerStopBtn").classList.toggle("hidden", !isRunning);
     $("composerStopBtn").classList.toggle("icon-only", showSteerControls && !S.stopping);
-    $("composerStopBtn").disabled = Boolean(S.stopping);
-    $("composerStopLabel").textContent = S.stopping ? L("终止中…", "Stopping…") : L("终止", "Stop");
+    $("composerStopBtn").disabled = Boolean(S.stopping || S.sending || (job && job.cancel_pending));
+    $("composerStopLabel").textContent = stopLabel(job);
     $("pivotBtn").classList.toggle("hidden", !showSteerControls);
     $("sendBtn").classList.toggle("hidden", isRunning && !showSteerControls);
     $("sendBtn").disabled = busyDisabled;
@@ -4933,12 +5307,14 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
           ? L("不中断当前正在生成的镜头，在当前步骤完成后无缝注入补充要求（Steer）", "Queue instructions seamlessly after the active shot finishes without interrupting (Steer)")
           : L("填写补充要求或挂载新素材即可实时插话（不中断当前步骤）", "Type notes or attach media to steer live without interrupting"))
       : "";
-    $("draft").placeholder = isNew
+    $("draft").placeholder = isStopping(job) ? stopHint() : job && job.terminated
+      ? L4("该会话已关闭，请打开新草稿。", "Session closed. Open a new draft.", "此工作階段已關閉，請開啟新草稿。", "종료된 세션입니다. 새 초안을 여세요.")
+      : isNew
       ? L("描述你想生成的动态视频，或挂载本地片段交由云端剪辑组装…", "Describe the dynamic video you want to create, or attach local clips for cloud editing…")
       : (isRunning
         ? L("正在制作中… 输入补充要求可无缝插话，或点「打断重调」立即改方向", 'Rendering in cloud… Type notes to steer seamlessly, or click "Interrupt & Pivot" to change direction')
         : (job && (job.status === "failed" || (job.status === "cancelled" && !hasVideoArtifact(job)))
-          ? L("已生成的云端工程与镜头完好保留，输入「继续」或补充修改要求即可从断点接着完成…", 'Cloud project & shots are preserved. Type "continue" or revision notes to resume from the checkpoint…')
+          ? L("输入修改要求，继续当前工程并优先复用可用镜头…", "Enter changes to continue this project and reuse available shots…")
           : L("继续在同一工程改片：如「前 4 秒加密切镜节奏」「替换片尾口号」…", 'Revise in the same project: e.g. "tighten cuts in the first 4s", "update the end-card slogan"…')));
   }
 
@@ -5050,15 +5426,15 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
     var activeStepIdx = S.liveFollow ? Math.max(0, steps.length - 1) : Math.min(S.stepIdx, Math.max(0, steps.length - 1));
     var sig = JSON.stringify([
       S.locale, job.session_id, job.status, job.failure_reason || "", fmtCredits(job.credits_used),
-      wd.tier, S.retrying ? 1 : 0, S.stopping ? 1 : 0, S.sending ? 1 : 0, (S.pollFailures || 0) >= 1 ? 1 : 0,
-      act ? (act.kind + ":" + (act.done_count || 0) + "/" + (act.total_count || 0)) : "",
+      job.terminated, job.cancel_pending, wd.tier, wd.startMs, S.retrying ? 1 : 0, S.stopping ? 1 : 0, S.sending ? 1 : 0, (S.pollFailures || 0) >= 1 ? 1 : 0,
+      act ? (act.kind + ":" + (act.done_count || 0) + "/" + (act.total_count || 0) + ":" + (act.in_flight_count || 0) + ":" + (act.queued_count || 0)) : "",
       (job.transcript || []).length,
       (job.transcript || []).map(function (it) {
         if (it.kind === "tool") {
           return (it.done ? (it.interrupted ? "x" : (it.error ? "e" : "d")) : "r") + ":" + ((it.output || "").length);
         }
         if (it.kind === "thinking") return "t:" + ((it.text || "").length);
-        return it.interjectionPending ? "p" : (it.interrupted ? "i" : "");
+        return (it.interjectionPending ? "p" : (it.interrupted ? "i" : "")) + (it.at ? "@1" : "@0");
       }).join("|"),
       S.tab === "live" ? activeStepIdx : -1
     ]);
@@ -5068,14 +5444,21 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
     var prevScrollTop = feed.scrollTop;
     var nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
     var blocks = buildBlocks(job);
+    var lastTurnTerminalAt = annotateTurnFinalTimestamps(blocks, job);
     var lastUserBlockIdx = -1;
     blocks.forEach(function (bk, bi) { if (bk.kind === "user") lastUserBlockIdx = bi; });
     var jobCredBadge = creditsBadgeText(job.credits_used);
     var jobCredTip = creditsTooltipText(job.credits_used, job.status === "running");
 
     var html = blocks.map(function (b, bIdx) {
+      var finalReplyTimeStr = b._finalReplyAt ? fmtMessageTime(b._finalReplyAt) : "";
+      var finalReplyTimeHtml = finalReplyTimeStr
+        ? '<div class="turn-result-time" data-final-reply-time>' + esc(finalReplyTimeStr) + '</div>'
+        : "";
       if (b.kind === "user") {
 var sp = b.spec || {};
+        var userIso = b.at || (bIdx === 0 ? job.created_at : (bIdx === lastUserBlockIdx ? (job.last_submit_at || job.updated_at) : "")) || "";
+        var userTimeStr = fmtMessageTime(userIso);
         var mChip = sp.model ? (findModelMeta(sp.model).display_name || sp.model) : "";
         var vmChip = sp.video_model && sp.video_model !== "auto" && VMODEL_SHORT[sp.video_model] ? ("VideoGen " + VMODEL_SHORT[sp.video_model]) : "";
         var resChip = sp.resolution ? normRes(sp.resolution) : (sp.aspect_ratio ? normRes((job.spec && job.spec.resolution) || "1080P") : "");
@@ -5104,15 +5487,20 @@ var sp = b.spec || {};
         ].concat(skillChips).concat(mountedChips).filter(Boolean);
         var chipsHtml = chips.map(function (c) { return '<span class="spec-chip">' + esc(c) + "</span>"; }).join("");
         var moreLabel = L("查看更多参数", "Show all parameters");
+        var hasSpecBar = Boolean(statusChipHtml || creditChipHtml || chips.length);
+        var inlineUserTimeHtml = userTimeStr
+          ? '<span class="user-msg-time" data-user-message-time>' + esc(userTimeStr) + '</span>'
+          : "";
         return '<div class="user-msg">' +
           '<div class="bubble-user">' + esc(b.text) + "</div>" +
-          ((statusChipHtml || creditChipHtml || chips.length)
+          (hasSpecBar
             ? '<div class="spec-bar">' +
+              inlineUserTimeHtml +
               '<div class="bubble-specs">' + statusChipHtml + creditChipHtml + chipsHtml + "</div>" +
               '<button type="button" class="spec-more" title="' + esc(moreLabel) + '" aria-label="' + esc(moreLabel) + '">' + qicon("more") + "</button>" +
               '<div class="spec-pop">' + statusChipHtml + creditChipHtml + chipsHtml + "</div>" +
               "</div>"
-            : "") +
+            : (inlineUserTimeHtml ? '<div class="spec-bar">' + inlineUserTimeHtml + "</div>" : "")) +
           "</div>";
       }
       if (b.kind === "thinking") {
@@ -5129,8 +5517,11 @@ var sp = b.spec || {};
           '<div class="thinking-body">' + esc(rawThink) + '</div></div>';
       }
       if (b.kind === "agent") {
-        return '<div class="agent-block">' +
-          '<div class="agent-text">' + md(b.text) + "</div></div>";
+        var midAgentTime = (!finalReplyTimeStr && b.at) ? fmtMessageTime(b.at) : "";
+        return '<div class="agent-block"' + (midAgentTime ? ' title="' + esc(midAgentTime) + '"' : '') + '>' +
+          '<div class="agent-text">' + md(b.text) + "</div>" +
+          finalReplyTimeHtml +
+          "</div>";
       }
       if (b.kind === "milestone") {
         var isOpen = S.openGroups.has(b.key) ? true : (S.openGroups.has("closed:" + b.key) ? false : b.defaultOpen);
@@ -5180,7 +5571,7 @@ var sp = b.spec || {};
           '<span class="ms-title">' + esc(b.title) + '</span>' +
           '<span class="ms-count">' + esc(countLabel) + '</span>' +
           '<span class="ms-chev">▾</span></button>' +
-          '<div class="ms-body">' + pills + "</div></div>";
+          '<div class="ms-body">' + pills + "</div></div>" + finalReplyTimeHtml;
       }
       if (b.kind === "artifact") {
         var isVid = /\.(mp4|mov|webm)$/i.test(b.filename || "");
@@ -5205,30 +5596,36 @@ var sp = b.spec || {};
           '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + QI.folder2 + '"/></svg></button>' +
           '<button class="deliver-icon-btn deliver-goto" data-open-art="' + esc(b.file_id) + '" data-art-tab="' + artTab + '" title="' + openLabel + '">' +
           '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + QI.arrowRight + '"/></svg></button>' +
-          '</div></div>';
+          '</div></div>' + finalReplyTimeHtml;
       }
       if (b.kind === "notice") {
         return '<div style="padding:7px 11px;border-radius:9px;background:var(--chip-bg);color:var(--muted);font-size:var(--font-size-xs);line-height:var(--font-size-xs--line-height);display:flex;align-items:center;gap:6px"><span style="display:flex">' + qicon("refresh") + '</span><span>' + esc(b.text) + "</span></div>";
       }
       if (b.kind === "error") {
-        return '<div class="err-banner" style="margin:0 0 8px"><span>' + esc(b.text) + "</span></div>";
+        return '<div class="err-banner" style="margin:0 0 8px"><span>' + esc(b.text) + "</span></div>" + finalReplyTimeHtml;
       }
       return "";
     }).join("");
 
     var retryDis = (S.retrying || S.sending || S.stopping) ? " disabled" : "";
-    var retryPrimaryLbl = S.retrying
-      ? L4("正在发起新会话…", "Starting new session…", "正在發起新工作階段…", "새 세션 시작 중…")
-      : L4("↻ 用原简报重新发起", "↻ Retry with Original Brief", "↻ 用原簡報重新發起", "↻ 원본 브리프로 새로 시작");
-    var retryKillNewLbl = S.retrying
-      ? L4("正在切换新会话…", "Restarting in new session…", "正在切換新工作階段…", "새 세션으로 재시작 중…")
-      : L4("↻ 终止并新建重试", "↻ Stop & Retry Fresh", "↻ 終止並新增重試", "↻ 중지 후 새로 재시도");
-    var prefillLbl = L4("✎ 填入输入框修改重发", "✎ Edit Brief & Retry", "✎ 填入輸入框修改重發", "✎ 입력창에 불러와 수정 후 재전송");
+    var recoveryActions = '<div>' + esc(job.terminated
+      ? L4("此会话已关闭，可打开新草稿。", "Session closed. Open a new draft to start over.", "此工作階段已關閉，可開啟新草稿。", "종료된 세션입니다. 새 초안을 여세요.")
+      : L4(
+      "继续时会优先复用现有素材。若要从头制作，请打开新草稿，确认简报后再发送。",
+      "Resume to reuse available assets. To start over, open a new draft and review it before sending.",
+      "繼續時會優先沿用現有素材。若要從頭製作，請開啟新草稿，確認簡報後再傳送。",
+      "계속하면 기존 자료를 우선 사용합니다. 처음부터 만들려면 새 초안을 검토한 후 보내세요."
+    )) + '</div><div class="retry-actions">' +
+      (job.terminated ? '' : '<button type="button" class="retry-btn primary" data-resume-job' + retryDis + '>' + esc(resumeLabel()) + '</button>' +
+      '<button type="button" class="retry-btn" data-prefill-retry' + retryDis + '>' + esc(L4("修改要求后继续", "Edit instructions", "修改要求後繼續", "요구 사항 수정")) + '</button>') +
+      '<button type="button" class="retry-btn" data-retry-new' + retryDis + '>' + esc(L4("从头制作 · 新草稿", "Start over in new draft", "從頭製作 · 新草稿", "새 초안으로 시작")) + '</button></div>';
 
     if (job.status === "running") {
       var actStartMs = parseIsoMs(act && act.started_at) || parseIsoMs(job.last_submit_at) || parseIsoMs(job.created_at) || nowMs;
       var actElapsed = Math.max(0, Math.floor((nowMs - actStartMs) / 1000));
-      if (!steps.length) {
+      if (isStopping(job)) {
+        html += '<div class="live-activity-bar" role="status"><span class="pulse-dot"></span>' + esc(stopLabel(job)) + '</div>';
+      } else if (!steps.length) {
         html += '<div class="live-activity-bar"><span class="pulse-dot"></span>' +
           '<div class="la-text">' + esc(L("正在分配云端渲染沙箱并规划分镜…", "Allocating cloud rendering sandbox and planning storyboard…")) +
           '<span class="la-sub">' + esc(L4("导演模型将在发起镜头前先汇报分镜规划", "Director agent will post its shot plan before dispatching VideoGen", "導演模型將在發起鏡頭前先回報分鏡規劃", "디렉터 모델이 VideoGen 호출 전 샷 플랜을 먼저 공유합니다")) + '</span></div>' +
@@ -5240,19 +5637,60 @@ var sp = b.spec || {};
       } else if (act && act.kind === "videogen") {
         var vgDone = Number(act.done_count) || 0;
         var vgTotal = Number(act.total_count) || 1;
+        var vgRunning = Number(act.running_count) || Math.max(1, vgTotal - vgDone);
+        var vgMaxPar = Number(act.max_parallel) || 4;
+        var vgInFlight = Number(act.in_flight_count) || Math.min(vgMaxPar, vgRunning);
+        var vgQueued = Number(act.queued_count != null ? act.queued_count : Math.max(0, vgRunning - vgInFlight));
+        var vgHead = vgTotal > 1
+          ? (vgInFlight > 1
+            ? (vgQueued > 0
+              ? L4(
+                  "VideoGen 多镜并行渲染中（并行 " + vgInFlight + " 镜 · 排队 " + vgQueued + " 镜 · 已完成 " + vgDone + "/" + vgTotal + " 镜）",
+                  "VideoGen parallel rendering (" + vgInFlight + " active · " + vgQueued + " queued · " + vgDone + "/" + vgTotal + " done)",
+                  "VideoGen 多鏡並行渲染中（並行 " + vgInFlight + " 鏡 · 排隊 " + vgQueued + " 鏡 · 已完成 " + vgDone + "/" + vgTotal + " 鏡）",
+                  "VideoGen 멀티샷 병렬 렌더링 중 (병렬 " + vgInFlight + "샷 · 대기 " + vgQueued + "샷 · " + vgDone + "/" + vgTotal + " 완료)"
+                )
+              : L4(
+                  "VideoGen 多镜并行渲染中（并行 " + vgInFlight + " 镜 · 已完成 " + vgDone + "/" + vgTotal + " 镜）",
+                  "VideoGen parallel rendering (" + vgInFlight + " active · " + vgDone + "/" + vgTotal + " shots completed)",
+                  "VideoGen 多鏡並行渲染中（並行 " + vgInFlight + " 鏡 · 已完成 " + vgDone + "/" + vgTotal + " 鏡）",
+                  "VideoGen 멀티샷 병렬 렌더링 중 (병렬 " + vgInFlight + "샷 · " + vgDone + "/" + vgTotal + " 샷 완료)"
+                ))
+            : L4(
+                "VideoGen 多镜并行渲染中（最后 1 镜收尾 · 已完成 " + vgDone + "/" + vgTotal + " 镜）",
+                "VideoGen parallel rendering (final shot active · " + vgDone + "/" + vgTotal + " shots completed)",
+                "VideoGen 多鏡並行渲染中（最後 1 鏡收尾 · 已完成 " + vgDone + "/" + vgTotal + " 鏡）",
+                "VideoGen 멀티샷 병렬 렌더링 중 (마지막 1샷 진행 · " + vgDone + "/" + vgTotal + " 샷 완료)"
+              ))
+          : L4(
+              "VideoGen 云端队列渲染中（已完成 " + vgDone + "/" + vgTotal + " 镜）",
+              "VideoGen cloud rendering (" + vgDone + "/" + vgTotal + " shots completed)",
+              "VideoGen 雲端佇列渲染中（已完成 " + vgDone + "/" + vgTotal + " 鏡）",
+              "VideoGen 클라우드 렌더링 중 (" + vgDone + "/" + vgTotal + " 샷 완료)"
+            );
+        var vgSub = vgTotal > 1
+          ? (vgQueued > 0
+            ? L4(
+                "云端并行批次最多 " + vgMaxPar + " 镜同时渲染，其余 " + vgQueued + " 镜将在空出槽位后自动接续（遇限流自动退避），单批约 2–6 分钟",
+                "Up to " + vgMaxPar + " shots render concurrently per batch; remaining " + vgQueued + " queued shot(s) advance automatically (with auto rate-limit backoff)",
+                "雲端並行批次最多 " + vgMaxPar + " 鏡同時渲染，其餘 " + vgQueued + " 鏡將於空出槽位後自動接續（遇限流自動退避），單批約 2–6 分鐘",
+                "배치당 최대 " + vgMaxPar + "개 샷이 동시 렌더링되며 나머지 " + vgQueued + "개 대기 샷은 슬롯이 비는 즉시 자동 실행됩니다"
+              )
+            : L4(
+                "同轮镜头已在云端并行渲染（单批最多 " + vgMaxPar + " 镜并发 · 遇限流自动退避），整批耗时约 2–6 分钟；点击上方步骤可查看各镜参数",
+                "Same-turn shots render concurrently in the cloud (up to " + vgMaxPar + " in parallel, ~2–6 min per batch); click any step above to inspect parameters",
+                "同輪鏡頭已在雲端並行渲染（單批最多 " + vgMaxPar + " 鏡並發 · 遇限流自動退避），整批耗時約 2–6 分鐘；點擊上方步驟可查看各鏡參數",
+                "동일 턴의 샷이 클라우드에서 병렬 렌더링됩니다 (최대 " + vgMaxPar + "샷 동시 실행, 배치당 약 2–6분 소요); 위 단계 클릭 시 파라미터 확인"
+              ))
+          : L4(
+              "云端每 15 秒自动巡检上游队列，单镜通常耗时 2–6 分钟；点击上方步骤可查看各镜参数",
+              "Cloud polls upstream queue every 15s (typically 2–6 min per shot); click any step above to inspect parameters",
+              "雲端每 15 秒自動巡檢上游佇列，單鏡通常耗時 2–6 分鐘；點擊上方步驟可查看各鏡參數",
+              "클라우드가 15초마다 대기열을 자동 확인합니다 (샷당 보통 2–6분 소요)"
+            );
         html += '<div class="live-activity-bar"><span class="pulse-dot"></span>' +
-          '<div class="la-text">' + qicon("movie") + " " + esc(L4(
-            "VideoGen 云端队列渲染中（已完成 " + vgDone + "/" + vgTotal + " 镜）",
-            "VideoGen cloud rendering (" + vgDone + "/" + vgTotal + " shots completed)",
-            "VideoGen 雲端佇列渲染中（已完成 " + vgDone + "/" + vgTotal + " 鏡）",
-            "VideoGen 클라우드 렌더링 중 (" + vgDone + "/" + vgTotal + " 샷 완료)"
-          )) +
-          '<span class="la-sub">' + esc(L4(
-            "云端每 15 秒自动巡检上游队列，单镜通常耗时 2–6 分钟；点击上方步骤可查看各镜参数",
-            "Cloud polls upstream queue every 15s (typically 2–6 min per shot); click any step above to inspect parameters",
-            "雲端每 15 秒自動巡檢上游佇列，單鏡通常耗時 2–6 分鐘；點擊上方步驟可查看各鏡參數",
-            "클라우드가 15초마다 대기열을 자동 확인합니다 (샷당 보통 2–6분 소요)"
-          )) + '</span></div>' +
+          '<div class="la-text">' + qicon("movie") + " " + esc(vgHead) +
+          '<span class="la-sub">' + esc(vgSub) + '</span></div>' +
           '<span class="ap-timer live" data-live-start="' + actStartMs + '">' + esc(fmtLiveClock(actElapsed)) + '</span></div>';
       }
 
@@ -5265,71 +5703,24 @@ var sp = b.spec || {};
         )) + '</span></div>';
       }
 
-      if (wd.tier === 2) {
-        var stuckHead = wd.noSteps
-          ? L4("⚠️ 云端沙箱响应超时（等待已超 3 分钟仍未返回步骤）", "⚠️ Cloud sandbox startup timed out (> 3 min without steps)", "⚠️ 雲端沙箱回應逾時（等待已超 3 分鐘仍未返回步驟）", "⚠️ 클라우드 샌드박스 응답 시간 초과 (3분 이상 단계 없음)")
-          : L4("⚠️ 当前镜头渲染等待已超 10 分钟（疑似上游队列拥堵或卡住）", "⚠️ Shot rendering has waited over 10 minutes (upstream queue may be congested or stuck)", "⚠️ 目前鏡頭渲染等待已超 10 分鐘（疑似上游佇列擁堵或卡住）", "⚠️ 현재 샷 렌더링 대기 시간이 10분을 초과했습니다 (대기열 지연 또는 멈춤 의심)");
-        var stuckBody = L4(
-          "建议直接点「终止并新建重试」开启干净的新会话重跑（自动携带原简报与当前选中的模型/分辨率），或填入输入框切换 720P / 480P 与模型后再发。",
-          'Click "Stop & Retry Fresh" to launch a clean cloud session with your original brief and current model/resolution, or edit the brief before resending.',
-          "建議直接點「終止並新增重試」開啟乾淨的新工作階段重跑（自動攜帶原簡報與目前選中的模型/解析度），或填入輸入框切換 720P / 480P 與模型後再發。",
-          "'중지 후 새로 재시도'를 눌러 원본 브리프로 새 세션을 시작하거나, 입력창에 불러와 해상도(720P/480P) 및 모델을 조정한 뒤 다시 보내세요."
-        );
-        html += '<div class="watchdog-card stuck">' +
-          '<div class="wd-title"><span>' + esc(stuckHead) + '</span><span class="ap-timer live" data-live-start="' + wd.startMs + '">' + esc(fmtLiveClock(wd.sec)) + '</span></div>' +
-          '<div>' + esc(stuckBody) + '</div>' +
-          '<div class="retry-actions">' +
-          '<button type="button" class="retry-btn primary" data-retry-new="1"' + retryDis + '>' + esc(retryKillNewLbl) + '</button>' +
-          '<button type="button" class="retry-btn" data-prefill-retry="1"' + retryDis + '>' + esc(prefillLbl) + '</button>' +
-          '<button type="button" class="retry-btn danger" data-stop-now="1"' + retryDis + '>■ ' + esc(L("终止", "Stop")) + '</button>' +
-          '</div></div>';
-      } else if (wd.tier === 1) {
-        var warnHead = L4("⏳ 云端视频渲染队列耗时较长", "⏳ VideoGen queue is taking longer than usual", "⏳ 雲端影片渲染佇列耗時較長", "⏳ 클라우드 비디오 렌더링 대기 시간이 길어지고 있습니다");
-        var warnBody = L4(
-          "HappyWan 高峰期或多参考图高分辨率镜头可能排队 4–8 分钟。你可以继续等待云端完成，也可先在下方切换 720P / 480P 或其他模型后一键新建重试。",
-          "During peak hours or multi-reference shots, HappyWan may queue for 4–8 minutes. You can keep waiting, or switch to 720P / 480P or another model below and retry in a fresh session.",
-          "HappyWan 尖峰時段或多參考圖高解析度鏡頭可能排隊 4–8 分鐘。你可以繼續等待雲端完成，也可先在下方切換 720P / 480P 或其他模型後一鍵新增重試。",
-          "피크 시간대나 다중 참조 고해상도 샷은 4~8분 정도 대기할 수 있습니다. 계속 기다리거나 아래에서 720P/480P 또는 다른 모델로 변경 후 새로 재시도할 수 있습니다."
-        );
-        html += '<div class="watchdog-card warn">' +
-          '<div class="wd-title"><span>' + esc(warnHead) + '</span><span class="ap-timer live" data-live-start="' + wd.startMs + '">' + esc(fmtLiveClock(wd.sec)) + '</span></div>' +
-          '<div>' + esc(warnBody) + '</div>' +
-          '<div class="retry-actions">' +
-          '<button type="button" class="retry-btn" data-retry-new="1"' + retryDis + '>' + esc(retryKillNewLbl) + '</button>' +
-          '<button type="button" class="retry-btn" data-prefill-retry="1"' + retryDis + '>' + esc(prefillLbl) + '</button>' +
-          '</div></div>';
+      if (wd.tier && !S.pollFailures && !isStopping(job)) {
+        var notice = wd.tier === 2
+          ? L4("较长时间没有新进展，长镜头可能需要更多时间。可继续等待或查看云端实况。", "No recent progress. Long shots may take more time. Keep waiting or check Live Sandbox.", "較長時間沒有新進度，長鏡頭可能需要更多時間。可繼續等待或查看雲端實況。", "최근 진행 상황이 없습니다. 긴 장면은 시간이 더 걸릴 수 있습니다. 기다리거나 클라우드 상태를 확인하세요.")
+          : L4("仍在等待云端更新，可继续等待。", "Still waiting for a cloud update.", "仍在等待雲端更新，可繼續等待。", "클라우드 업데이트를 기다리고 있습니다.");
+        html += '<div class="watchdog-card warn" role="status"><div class="wd-title"><span>' +
+          esc(L4("距上次进展", "Since last progress", "距上次進度更新", "마지막 진행 이후")) +
+          '</span><span class="ap-timer live" data-live-start="' + wd.startMs + '">' + esc(fmtLiveClock(wd.sec)) + '</span></div>' + esc(notice) + '</div>';
       }
-    } else if (job.status === "cancelled") {
-      html += '<div class="watchdog-card stopped">' +
-        '<div class="wd-title"><span>' + esc(L4("■ 已终止当前轮云端生成", "■ Cloud Generation Stopped", "■ 已終止目前雲端產生", "■ 클라우드 생성이 중지되었습니다")) + '</span></div>' +
-        '<div>' + esc(L4(
-          "可一键用原简报开启全新会话重新生成（也可先在下方切换 VideoGen 模型或分辨率再点重试），或在下方输入框发送指令接着当前工程继续。",
-          "Retry cleanly in a new cloud session with your original brief (you can switch VideoGen model or resolution below first), or type instructions in the input box to continue in this session.",
-          "可一鍵用原簡報開啟全新工作階段重新產生（也可先在下方切換 VideoGen 模型或解析度再點重試），或在下方輸入框傳送指令接著目前專案繼續。",
-          "원본 브리프로 새 클라우드 세션에서 깔끔하게 다시 시작하거나(아래에서 모델/해상도 변경 가능), 입력창에 지시를 입력해 현재 프로젝트를 이어갈 수 있습니다."
-        )) + '</div>' +
-        '<div class="retry-actions">' +
-        '<button type="button" class="retry-btn primary" data-retry-new="1"' + retryDis + '>' + esc(retryPrimaryLbl) + '</button>' +
-        '<button type="button" class="retry-btn" data-prefill-retry="1"' + retryDis + '>' + esc(prefillLbl) + '</button>' +
-        '</div></div>';
-    } else if (job.status === "failed") {
-      var hasSameErrBlock = blocks.some(function (bk) { return bk.kind === "error" && bk.text && job.failure_reason && bk.text === job.failure_reason; });
-      var failReason = (!hasSameErrBlock && job.failure_reason) ? String(job.failure_reason).trim() : "";
-      html += '<div class="watchdog-card failed">' +
-        '<div class="wd-title"><span>' + esc(L4("✕ 云端视频生成未完成", "✕ Cloud Video Generation Failed", "✕ 雲端影片產生未完成", "✕ 클라우드 비디오 생성 실패")) + '</span></div>' +
-        (failReason ? '<div class="wd-reason">' + esc(failReason) + '</div>' : '') +
-        '<div>' + esc(L4(
-          "建议在下方切换 VideoGen 模型（如 ⚡HappyWan-Prime / ⚡Wan 3.0-Prime）或降低分辨率后点「用原简报重新发起」，也可在下方输入「继续」从云端工程断点恢复。",
-          'Try switching VideoGen model (e.g. ⚡HappyWan-Prime / ⚡Wan 3.0-Prime) or lowering resolution below and click "Retry with Original Brief", or type "continue" to resume from the checkpoint.',
-          "建議在下方切換 VideoGen 模型（如 ⚡HappyWan-Prime / ⚡Wan 3.0-Prime）或降低解析度後點「用原簡報重新發起」，也可在下方輸入「繼續」從雲端專案斷點恢復。",
-          "아래에서 VideoGen 모델이나 해상도를 조정한 뒤 '원본 브리프로 새로 시작'을 누르거나, 입력창에 '계속'을 입력해 체크포인트부터 이어갈 수 있습니다."
-        )) + '</div>' +
-        '<div class="retry-actions">' +
-        '<button type="button" class="retry-btn primary" data-retry-new="1"' + retryDis + '>' + esc(retryPrimaryLbl) + '</button>' +
-        '<button type="button" class="retry-btn" data-prefill-retry="1"' + retryDis + '>' + esc(prefillLbl) + '</button>' +
-        '</div></div>';
+    } else if (job.status === "cancelled" || job.status === "failed") {
+      var failed = job.status === "failed";
+      var heading = failed ? L4("云端视频生成未完成", "Cloud video generation failed", "雲端影片產生未完成", "클라우드 비디오 생성 실패")
+        : L4("已终止当前轮云端生成", "Cloud generation stopped", "已終止目前雲端產生", "클라우드 생성이 중지되었습니다");
+      var wdTimeStr = fmtMessageTime(lastTurnTerminalAt || job.cancel_requested_at || job.updated_at || job.created_at);
+      var wdTimeHtml = wdTimeStr ? '<span class="turn-result-time" data-final-reply-time>' + esc(wdTimeStr) + '</span>' : '';
+      var showReason = failed && job.failure_reason && !blocks.some(function (bk) { return bk.kind === "error" && bk.text === job.failure_reason; });
+      html += '<div class="watchdog-card ' + (failed ? 'failed' : 'stopped') + '"><div class="wd-title"><span>' + esc(heading) + '</span>' + wdTimeHtml + '</div>' +
+        (showReason ? '<div class="wd-reason">' + esc(job.failure_reason) + '</div>' : '') + recoveryActions + '</div>';
     }
-
     feed.innerHTML = html;
     syncSpecBars(feed);
     if (nearBottom) feed.scrollTop = feed.scrollHeight;
@@ -5346,15 +5737,12 @@ var sp = b.spec || {};
       };
     });
 
-    Array.prototype.forEach.call(feed.querySelectorAll("[data-retry-new]"), function (btn) {
-      btn.onclick = function () { retryJobAsNew(job); };
-    });
-    Array.prototype.forEach.call(feed.querySelectorAll("[data-prefill-retry]"), function (btn) {
-      btn.onclick = function () { prefillDraftFromJob(job); };
-    });
-    Array.prototype.forEach.call(feed.querySelectorAll("[data-stop-now]"), function (btn) {
-      btn.onclick = function () { terminateJob(job.session_id, false); };
-    });
+    var resume = feed.querySelector("[data-resume-job]");
+    if (resume) resume.onclick = function () { resumeJob(job); };
+    var edit = feed.querySelector("[data-prefill-retry]");
+    if (edit) edit.onclick = function () { $("draft").focus(); };
+    var fresh = feed.querySelector("[data-retry-new]");
+    if (fresh) fresh.onclick = function () { prefillDraftFromJob(job); };
 
     Array.prototype.forEach.call(feed.querySelectorAll("[data-ms-toggle]"), function (btn) {
       btn.onclick = function () {
@@ -5416,6 +5804,360 @@ var sp = b.spec || {};
     if (!job || !job.artifacts) return null;
     var imgs = job.artifacts.filter(function (a) { return a.kind === "image" && a.media_url; });
     return imgs.length ? imgs[imgs.length - 1] : null;
+  }
+
+  function wireVideoDirectFallback(vidEl, sessionId, fileId) {
+    if (!vidEl || !sessionId || !fileId) return;
+    if (vidEl.dataset.fallbackWired === "1") return;
+    vidEl.dataset.fallbackWired = "1";
+    if (!vidEl.dataset.proxyUrl && vidEl.dataset.src) {
+      vidEl.dataset.proxyUrl = vidEl.dataset.src;
+    }
+    var maxDirectRetries = 2;
+    var stallTimeoutMs = 12000;
+    var presignRetryDelayMs = 1000;
+    var inflight = false;
+    var recovered = false;
+    var fallbackSeq = 0;
+    var stallTimer = null;
+    var retryTimer = null;
+    var playbackStallTimer = null;
+    var playbackWaiting = false;
+    var stallRefTime = 0;
+    var stallRefBuffered = 0;
+
+    function getBufferedEnd() {
+      try {
+        var b = vidEl.buffered;
+        if (b && Number(b.length) > 0) {
+          return Number(b.end(b.length - 1)) || 0;
+        }
+      } catch (e) { /* ignore */ }
+      return 0;
+    }
+    function clearStallTimer() {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    }
+    function clearRetryTimer() {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    }
+    function clearPlaybackStallTimer() {
+      if (playbackStallTimer) {
+        clearTimeout(playbackStallTimer);
+        playbackStallTimer = null;
+      }
+    }
+    function disarmPlaybackStall() {
+      playbackWaiting = false;
+      clearPlaybackStallTimer();
+    }
+    function clearAllTimers() {
+      clearStallTimer();
+      clearRetryTimer();
+      disarmPlaybackStall();
+    }
+    function showStreamFailBanner() {
+      vidEl.dataset.streamFailed = "1";
+      if (vidEl.dataset.fallbackErrShown === "1") return;
+      vidEl.dataset.fallbackErrShown = "1";
+      showErr(L4(
+        "视频流连接异常，请点击右上角「保存到本地」后打开播放",
+        "Video stream failed to load; click 'Save MP4' to download and play locally.",
+        "影片串流連線異常，請點擊右上角「儲存到本機」後開啟播放",
+        "비디오 스트림 연결에 실패했습니다. 우측 상단 '로컬에 저장'을 눌러 재생해 주세요."
+      ), "stream_fallback");
+    }
+    function clearStreamFailBanner() {
+      vidEl.dataset.streamFailed = "0";
+      vidEl.dataset.fallbackErrShown = "0";
+      if (typeof clearErrBySource === "function") {
+        clearErrBySource("stream_fallback");
+      }
+    }
+    function onLoadedMetadata() {
+      recovered = true;
+      vidEl.dataset.streamFailed = "0";
+      clearStallTimer();
+      clearRetryTimer();
+    }
+    function onCanPlay() {
+      recovered = true;
+      clearAllTimers();
+      clearStreamFailBanner();
+    }
+    function armStallTimer() {
+      clearStallTimer();
+      stallTimer = setTimeout(function () {
+        stallTimer = null;
+        if (!vidEl.isConnected) {
+          clearAllTimers();
+          return;
+        }
+        if (vidEl.readyState === 0 && !recovered) {
+          vidEl.dataset.streamFailed = "1";
+          triggerFallback("metadata_timeout");
+        }
+      }, stallTimeoutMs);
+    }
+    function armPlaybackStallTimer() {
+      clearPlaybackStallTimer();
+      if (!vidEl.isConnected || vidEl.paused || vidEl.ended || inflight) return;
+      stallRefTime = Number(vidEl.currentTime) || 0;
+      stallRefBuffered = getBufferedEnd();
+      playbackStallTimer = setTimeout(function () {
+        playbackStallTimer = null;
+        if (!vidEl.isConnected || vidEl.paused || vidEl.ended) {
+          disarmPlaybackStall();
+          return;
+        }
+        var curTime = Number(vidEl.currentTime) || 0;
+        var curBuf = getBufferedEnd();
+        if (curTime > stallRefTime + 0.05 || curBuf > stallRefBuffered + 0.05) {
+          if (playbackWaiting || Number(vidEl.readyState) <= 2) armPlaybackStallTimer();
+          else disarmPlaybackStall();
+          return;
+        }
+        if (playbackWaiting || Number(vidEl.readyState) <= 2) {
+          vidEl.dataset.streamFailed = "1";
+          triggerFallback("playback_stall");
+        }
+      }, stallTimeoutMs);
+    }
+    function onPlaybackWaiting() {
+      if (!vidEl.isConnected || vidEl.paused || vidEl.ended) return;
+      playbackWaiting = true;
+      if (!playbackStallTimer) armPlaybackStallTimer();
+    }
+    function onPlaybackProgress() {
+      if (playbackWaiting && getBufferedEnd() > stallRefBuffered + 0.05) {
+        armPlaybackStallTimer();
+      }
+    }
+    function onTimeUpdate() {
+      var curTime = Number(vidEl.currentTime) || 0;
+      if (curTime > stallRefTime + 0.05) {
+        if (Number(vidEl.readyState) >= 3) {
+          recovered = true;
+          vidEl.dataset.fallbackTries = "0";
+          clearStreamFailBanner();
+          disarmPlaybackStall();
+        } else if (playbackWaiting) {
+          armPlaybackStallTimer();
+        }
+      }
+    }
+    function swapSourcePreservingPosition(nextUrl) {
+      var prevTime = Number(vidEl.currentTime) || 0;
+      var wasPaused = Boolean(vidEl.paused);
+      recovered = false;
+      vidEl.dataset.src = nextUrl;
+      vidEl.src = nextUrl;
+      if (prevTime > 0) {
+        vidEl.addEventListener("loadedmetadata", function onMeta() {
+          vidEl.removeEventListener("loadedmetadata", onMeta);
+          try { vidEl.currentTime = prevTime; } catch (e) { /* ignore */ }
+        });
+      }
+      armStallTimer();
+      vidEl.load();
+      if (!wasPaused) {
+        var p = vidEl.play();
+        if (p && typeof p.catch === "function") p.catch(function () {});
+      }
+    }
+    function scheduleNextRetryOrFail(nextTry, reason) {
+      if (!vidEl.isConnected || recovered) return;
+      if (nextTry >= maxDirectRetries) {
+        showStreamFailBanner();
+        return;
+      }
+      clearAllTimers();
+      retryTimer = setTimeout(function () {
+        retryTimer = null;
+        if (vidEl.isConnected && !recovered) triggerFallback(reason);
+      }, presignRetryDelayMs);
+    }
+    function triggerFallback(reason) {
+      if (!vidEl.isConnected) {
+        clearAllTimers();
+        return;
+      }
+      if (reason === "metadata_timeout" && (recovered || Number(vidEl.readyState) >= 1)) {
+        clearStallTimer();
+        return;
+      }
+      if (reason === "playback_stall" && (vidEl.paused || vidEl.ended)) {
+        disarmPlaybackStall();
+        return;
+      }
+      recovered = false;
+      vidEl.dataset.streamFailed = "1";
+      if (inflight) return;
+      clearAllTimers();
+      var tries = Number(vidEl.dataset.fallbackTries || "0");
+      if (tries >= maxDirectRetries) {
+        showStreamFailBanner();
+        return;
+      }
+      var nextTry = tries + 1;
+      vidEl.dataset.fallbackTries = String(nextTry);
+      inflight = true;
+      var seqAtCall = ++fallbackSeq;
+      callTool("video_presign", { session_id: sessionId, file_id: fileId }, 15000).then(function (res) {
+        if (seqAtCall !== fallbackSeq) return;
+        inflight = false;
+        if (!vidEl.isConnected) {
+          clearAllTimers();
+          return;
+        }
+        // Ignore late presign if the original video already recovered while request was in-flight
+        if (recovered) {
+          clearAllTimers();
+          return;
+        }
+        var nextUrl = res && typeof res.url === "string" ? res.url.trim() : "";
+        if (!nextUrl) {
+          scheduleNextRetryOrFail(nextTry, "empty_url");
+          return;
+        }
+        swapSourcePreservingPosition(nextUrl);
+      }).catch(function () {
+        if (seqAtCall !== fallbackSeq) return;
+        inflight = false;
+        if (recovered) {
+          clearAllTimers();
+          return;
+        }
+        scheduleNextRetryOrFail(nextTry, "presign_error");
+      });
+    }
+
+    vidEl._recoverWithNewProxyUrl = function (newProxyUrl) {
+      if (!newProxyUrl || !vidEl.isConnected) return;
+      fallbackSeq += 1;
+      inflight = false;
+      clearAllTimers();
+      vidEl.dataset.proxyUrl = newProxyUrl;
+      vidEl.dataset.fallbackTries = "0";
+      vidEl.dataset.streamFailed = "0";
+      vidEl.dataset.fallbackErrShown = "0";
+      swapSourcePreservingPosition(newProxyUrl);
+    };
+
+    vidEl.addEventListener("loadedmetadata", onLoadedMetadata);
+    vidEl.addEventListener("canplay", onCanPlay);
+    vidEl.addEventListener("canplaythrough", onCanPlay);
+    vidEl.addEventListener("playing", onCanPlay);
+    vidEl.addEventListener("waiting", onPlaybackWaiting);
+    vidEl.addEventListener("stalled", onPlaybackWaiting);
+    vidEl.addEventListener("progress", onPlaybackProgress);
+    vidEl.addEventListener("timeupdate", onTimeUpdate);
+    vidEl.addEventListener("pause", disarmPlaybackStall);
+    vidEl.addEventListener("seeking", disarmPlaybackStall);
+    vidEl.addEventListener("seeked", disarmPlaybackStall);
+    vidEl.addEventListener("ended", disarmPlaybackStall);
+    vidEl.addEventListener("emptied", disarmPlaybackStall);
+    vidEl.onerror = function () {
+      vidEl.dataset.streamFailed = "1";
+      triggerFallback("media_error");
+    };
+    armStallTimer();
+  }
+
+  function syncVideoProxyUrl(vidEl, nextProxyUrl) {
+    if (!vidEl || !nextProxyUrl) return;
+    var prevProxyUrl = vidEl.dataset.proxyUrl || "";
+    if (prevProxyUrl === nextProxyUrl) return;
+    vidEl.dataset.proxyUrl = nextProxyUrl;
+    var unhealthy =
+      Boolean(vidEl.error) ||
+      vidEl.dataset.streamFailed === "1" ||
+      vidEl.dataset.fallbackErrShown === "1" ||
+      Number(vidEl.readyState) === 0;
+    if (unhealthy && typeof vidEl._recoverWithNewProxyUrl === "function") {
+      vidEl._recoverWithNewProxyUrl(nextProxyUrl);
+    }
+  }
+
+  function assetSubtitleText(a) {
+    if (a.local_path) return L("已保存 · ", "Saved · ") + a.local_path;
+    if (a.download_status === "downloading") {
+      return L("后台流式下载中 ", "Downloading in background ") + (a.download_percent || 0) + "%…";
+    }
+    if (a.download_status === "error") {
+      return L4("下载失败 · ", "Download failed · ", "下載失敗 · ", "다운로드 실패 · ") +
+        (a.download_error || L4("点击右侧重试", "Click Retry", "點擊右側重試", "재시도를 클릭하세요"));
+    }
+    if (a.kind === "video" || a.kind === "image") {
+      return L("云端就绪 · 支持直接流式播放", "Ready in cloud · Instant streaming enabled");
+    }
+    return L4("云端就绪 · 可保存到本地", "Ready in cloud · Available to download", "雲端就緒 · 可儲存到本機", "클라우드 준비 완료 · 로컬 저장 가능");
+  }
+
+  function stageSaveBtnInnerHtml(media) {
+    if (media && media.local_path) return L("✓ 已保存本地", "✓ Saved Locally");
+    if (media && media.download_status === "error") {
+      return qicon("refresh") + " " + L4("重试下载", "Retry Save", "重試下載", "다운로드 재시도");
+    }
+    if (media && media.download_status === "downloading") {
+      return qicon("download") + " " + (media.download_percent || 0) + "% · " + L4("重试", "Retry", "重試", "재시도");
+    }
+    return qicon("download") + " " + L("保存到本地", "Save MP4");
+  }
+
+  function artifactStatusSignature(job) {
+    return ((job && job.artifacts) || []).map(function (a) {
+      return [a.file_id, a.download_status || "", a.local_path || "", a.download_error || ""].join(":");
+    }).join("|");
+  }
+
+  function patchDownloadProgressInPlace(job) {
+    if (!job) return;
+    var artifacts = job.artifacts || [];
+    if (S.tab === "assets") {
+      var byId = {};
+      artifacts.forEach(function (a) { byId[a.file_id] = a; });
+      Array.prototype.forEach.call(document.querySelectorAll("[data-asset-sub]"), function (el) {
+        var a = byId[el.dataset.assetSub];
+        if (!a) return;
+        var txt = assetSubtitleText(a);
+        el.textContent = txt;
+        el.title = txt;
+      });
+      Array.prototype.forEach.call(document.querySelectorAll("[data-asset-prog]"), function (el) {
+        var a = byId[el.dataset.assetProg];
+        if (!a || a.download_status !== "downloading") return;
+        el.style.width = Math.max(8, a.download_percent || 10) + "%";
+      });
+      Array.prototype.forEach.call(document.querySelectorAll("[data-asset-card] img"), function (imgEl) {
+        var card = imgEl.closest("[data-asset-card]");
+        var a = card ? byId[card.dataset.assetCard] : null;
+        if (a && a.media_url && imgEl.getAttribute("src") !== a.media_url) {
+          imgEl.setAttribute("src", a.media_url);
+        }
+      });
+    } else if (S.tab === "stage") {
+      var media = pickStageMedia(job);
+      var sBtn = document.getElementById("stageSaveBtn");
+      if (sBtn && media) {
+        sBtn.innerHTML = stageSaveBtnInnerHtml(media);
+        sBtn.disabled = Boolean(media.local_path);
+      }
+      if (media && media.kind === "video" && media.media_url) {
+        syncVideoProxyUrl(document.getElementById("stageVideoEl"), media.media_url);
+      }
+    } else if (S.tab === "workbench") {
+      var wbVid = artifacts.filter(function (a) { return a.kind === "video" && a.media_url; }).slice(-1)[0];
+      if (wbVid && wbVid.media_url) {
+        syncVideoProxyUrl(document.getElementById("wbVideoEl"), wbVid.media_url);
+      }
+    }
   }
 
   function renderWorkspace() {
@@ -5501,8 +6243,13 @@ var TAB_TITLES = {
       cinemaBar.classList.add("hidden");
       if (!steps.length) {
         scrubber.classList.add("hidden");
-scrTop.innerHTML = '<span class="scr-path">sandbox:/data/work</span><span style="color:var(--screen-accent-text)">● ' + L("启动中", "Starting") + '</span>';
-        scrBody.innerHTML = '<div style="color:var(--screen-muted);font-size:var(--font-size-sm);line-height:var(--font-size-sm--line-height);display:flex;align-items:center;gap:8px"><span class="pulse-dot"></span>' + L("正在连接云端容器并拉起导演环境…", "Connecting to cloud container and initializing director environment…") + '</div>';
+        var starting = job.status === "running" && !isStopping(job);
+        var state = starting ? L("启动中", "Starting") : (isStopping(job) ? stopLabel(job) : STATUS_TEXT[job.status] || job.status);
+        var hint = starting ? L("正在连接云端容器并拉起导演环境…", "Connecting to cloud container and initializing director environment…")
+          : (isStopping(job) ? stopHint() : job.failure_reason || state);
+        scrTop.innerHTML = '<span class="scr-path">sandbox:/data/work</span><span style="color:var(--screen-accent-text)">● ' + esc(state) + '</span>';
+        scrBody.innerHTML = '<div style="color:var(--screen-muted);font-size:var(--font-size-sm);line-height:var(--font-size-sm--line-height);display:flex;align-items:center;gap:8px">' +
+          (job.status === "running" ? '<span class="pulse-dot"></span>' : '') + esc(hint) + '</div>';
         return;
       }
 
@@ -5596,21 +6343,29 @@ scrubber.classList.remove("hidden");
           var thumb = a.kind === "image" && a.media_url
             ? '<img src="' + esc(a.media_url) + '" alt="" />'
             : (a.kind === "video" ? qicon("movie", "lg") : (a.kind === "archive" ? qicon("package", "lg") : qicon("file", "lg")));
-          var sub = a.local_path
-            ? L("已保存 · ", "Saved · ") + a.local_path
-            : (a.download_status === "downloading" ? L("后台流式下载中 ", "Downloading in background ") + (a.download_percent || 0) + "%…" : L("云端就绪 · 支持直接流式播放", "Ready in cloud · Instant streaming enabled"));
+          var sub = assetSubtitleText(a);
           var prog = a.download_status === "downloading"
-            ? '<div class="prog-track"><i style="width:' + Math.max(8, a.download_percent || 10) + '%"></i></div>'
+            ? '<div class="prog-track"><i data-asset-prog="' + esc(a.file_id) + '" style="width:' + Math.max(8, a.download_percent || 10) + '%"></i></div>'
             : "";
-          return '<div class="asset-card">' +
+          var actionBtn = "";
+          if (!job.demo && !a.local_path) {
+            if (a.download_status === "downloading") {
+              actionBtn = '<button class="scr-btn" data-save-file="' + esc(a.file_id) + '" data-force-retry="1" title="' + esc(L4("下载卡住时可点击重新拉取", "Click to restart if download stalls", "下載卡住時可點擊重新拉取", "다운로드가 멈추면 클릭하여 다시 시도")) + '">' + L4("重试", "Retry", "重試", "재시도") + '</button>';
+            } else if (a.download_status === "error") {
+              actionBtn = '<button class="scr-btn cta" data-save-file="' + esc(a.file_id) + '" data-force-retry="1">' + L4("↻ 重试", "↻ Retry", "↻ 重試", "↻ 재시도") + '</button>';
+            } else {
+              actionBtn = '<button class="scr-btn cta" data-save-file="' + esc(a.file_id) + '">' + L("保存", "Save") + '</button>';
+            }
+          } else if (a.local_path) {
+            actionBtn = '<button class="scr-btn" style="color:var(--screen-accent-text)" data-reveal-art="' + esc(a.file_id) + '" title="' + L("在本地文件夹中高亮显示此文件", "Reveal file in local folder") + '">' + qicon("folderOpen") + ' ' + L("打开位置", "Reveal") + '</button>';
+          }
+          return '<div class="asset-card" data-asset-card="' + esc(a.file_id) + '">' +
             '<div class="asset-preview">' + thumb + '</div>' +
             '<div class="asset-meta"><b>' + esc(a.filename) + (a.size ? ' <span style="display:inline;font-weight:400;color:var(--screen-muted)">(' + esc(fmtBytes(a.size)) + ")</span>" : "") + '</b>' +
-            '<span title="' + esc(sub) + '">' + esc(sub) + "</span></div>" +
+            '<span data-asset-sub="' + esc(a.file_id) + '" title="' + esc(sub) + '"' + (a.download_status === "error" ? ' style="color:var(--screen-error)"' : "") + '>' + esc(sub) + "</span></div>" +
             prog +
             ((a.kind === "video" || a.kind === "image") && a.media_url ? '<button class="scr-btn" data-play-art="' + esc(a.file_id) + '">' + L("放映", "Play") + '</button>' : "") +
-            (!job.demo && !a.local_path && a.download_status !== "downloading"
-? '<button class="scr-btn cta" data-save-job="' + esc(job.session_id) + '">' + L("保存", "Save") + '</button>'
-              : (a.local_path ? '<button class="scr-btn" style="color:var(--screen-accent-text)" data-reveal-art="' + esc(a.file_id) + '" title="' + L("在本地文件夹中高亮显示此文件", "Reveal file in local folder") + '">' + qicon("folderOpen") + ' ' + L("打开位置", "Reveal") + '</button>' : "")) +
+            actionBtn +
             "</div>";
         }).join("") + "</div>";
       }
@@ -5618,12 +6373,12 @@ scrubber.classList.remove("hidden");
       var openAssetsDir = document.getElementById("assetsOpenDirBtn");
       if (openAssetsDir) openAssetsDir.onclick = function () { openFolder(job.session_id, "", openAssetsDir); };
       var dlAll = document.getElementById("dlAllAssetsBtn");
-      if (dlAll) dlAll.onclick = function () { startDownload(job.session_id); };
+      if (dlAll) dlAll.onclick = function () { startDownload(job.session_id, "", false); };
       Array.prototype.forEach.call(scrBody.querySelectorAll("[data-play-art]"), function (b) {
         b.onclick = function () { S.selectedFileId = b.dataset.playArt; S.tab = "stage"; S.userPinnedTab = true; renderWorkspace(); };
       });
-      Array.prototype.forEach.call(scrBody.querySelectorAll("[data-save-job]"), function (b) {
-        b.onclick = function () { startDownload(b.dataset.saveJob); };
+      Array.prototype.forEach.call(scrBody.querySelectorAll("[data-save-file]"), function (b) {
+        b.onclick = function () { startDownload(job.session_id, b.dataset.saveFile, b.dataset.forceRetry === "1"); };
       });
       Array.prototype.forEach.call(scrBody.querySelectorAll("[data-reveal-art]"), function (b) {
         b.onclick = function () { openFolder(job.session_id, b.dataset.revealArt, b); };
@@ -5647,7 +6402,9 @@ scrubber.classList.remove("hidden");
       (media && media.size ? '<span class="scr-path">' + esc(fmtBytes(media.size)) + "</span>" : "") +
 (artifacts.length ? '<button class="scr-btn" id="stageOpenDirBtn" title="' + L("在本地文件夹中打开并定位成片", "Reveal video in local folder") + '">' + qicon("folderOpen") + ' ' + L("打开文件夹", "Open Folder") + '</button>' : "") +
       '<button class="scr-btn' + (S.theater ? " on" : "") + '" id="stageTheaterBtn" title="' + L("沉浸全屏放大检视（快捷键 F / Esc）", "Toggle theater fullscreen (F / Esc)") + '">' + (S.theater ? L("✕ 退出全屏", "✕ Exit Fullscreen") : L("⛶ 最大化", "⛶ Maximize")) + "</button>" +
-      (!job.demo && artifacts.length ? '<button class="scr-btn cta" id="stageSaveBtn">' + (media && media.local_path ? L("✓ 已保存本地", "✓ Saved Locally") : qicon("download") + ' ' + L("保存到本地", "Save MP4")) + "</button>" : "") +
+      (!job.demo && artifacts.length
+        ? '<button class="scr-btn cta" id="stageSaveBtn"' + (media && media.local_path ? " disabled" : "") + '>' + stageSaveBtnInnerHtml(media) + "</button>"
+        : "") +
       "</div>";
 
     Array.prototype.forEach.call(scrTop.querySelectorAll("[data-switch-media]"), function (b) {
@@ -5658,7 +6415,15 @@ scrubber.classList.remove("hidden");
     var tTopBtn = document.getElementById("stageTheaterBtn");
     if (tTopBtn) tTopBtn.onclick = function () { toggleTheater(); };
     var sBtn = document.getElementById("stageSaveBtn");
-    if (sBtn) sBtn.onclick = function () { startDownload(job.session_id); };
+    if (sBtn) {
+      sBtn.onclick = function () {
+        var curJ = currentJob() || job;
+        var curM = pickStageMedia(curJ) || media;
+        var targetFileId = curM ? curM.file_id : "";
+        var force = Boolean(curM && (curM.download_status === "downloading" || curM.download_status === "error"));
+        startDownload(job.session_id, targetFileId, force);
+      };
+    }
 
     if (media && media.kind === "video" && media.media_url) {
       cinemaBar.classList.remove("hidden");
@@ -5676,15 +6441,20 @@ scrubber.classList.remove("hidden");
         '</div>';
 
       var vidEl = document.getElementById("stageVideoEl");
-      if (!vidEl || vidEl.dataset.src !== media.media_url) {
+      if (!vidEl || vidEl.dataset.fileId !== media.file_id) {
         var poster = coverUrlOf(job);
         scrBody.innerHTML = '<video id="stageVideoEl" controls controlsList="nofullscreen" playsinline preload="metadata"' +
           (poster ? ' poster="' + esc(poster) + '"' : "") +
+          ' data-file-id="' + esc(media.file_id) + '"' +
+          ' data-proxy-url="' + esc(media.media_url) + '"' +
           ' data-src="' + esc(media.media_url) + '" src="' + esc(media.media_url) + '"></video>';
         vidEl = document.getElementById("stageVideoEl");
         vidEl.playbackRate = RATES[S.rateIdx];
         vidEl.loop = S.loop;
         vidEl.ondblclick = function (ev) { ev.preventDefault(); toggleTheater(); };
+        wireVideoDirectFallback(vidEl, job.session_id, media.file_id);
+      } else {
+        syncVideoProxyUrl(vidEl, media.media_url);
       }
 
       $("frameBackBtn").onclick = function () { var v = document.getElementById("stageVideoEl"); if (v) { v.pause(); v.currentTime = Math.max(0, v.currentTime - 1 / fpsNum); } };
@@ -5701,8 +6471,8 @@ scrubber.classList.remove("hidden");
       }
     } else {
       cinemaBar.classList.add("hidden");
-      var canQuickRetry = !job.demo && (job.status === "cancelled" || job.status === "failed");
-      var stageTipText = job.status === "running"
+      var canQuickRetry = !job.demo && !job.terminated && (job.status === "cancelled" || job.status === "failed");
+      var stageTipText = isStopping(job) ? stopHint() : job.status === "running"
         ? L("成片编码完成后将自动在此放映；现在可切到「云端实况」实时查看沙箱终端与代码。", 'The finished MP4 will stream here automatically; switch to "Live Sandbox" to watch cloud terminal output.')
         : (job.demo
             ? L("连接真实账号后此处直接播放云端 MP4；可切到上方「云端实况」拖动时间轴回看每步过程。", 'Connect a real account to stream cloud MP4s here; use "Live Sandbox" above to scrub through each production step.')
@@ -5710,16 +6480,19 @@ scrubber.classList.remove("hidden");
       scrBody.innerHTML =
         '<div class="viewfinder" style="width:min(460px,88%);min-height:236px;height:auto;padding:24px 20px">' +
         '<i class="vf-corner vf-tl"></i><i class="vf-corner vf-tr"></i><i class="vf-corner vf-bl"></i><i class="vf-corner vf-br"></i>' +
-        '<div class="vf-dim" style="font-size:var(--font-size-lg);line-height:var(--font-size-lg--line-height)">' + esc(job.status === "running" ? (job.stage ? trText(job.stage.label) : L("云端正在渲染成片…", "Rendering video in cloud…")) : (job.demo ? L("演示任务已完成", "Demo Job Completed") : (STATUS_TEXT[job.status] || job.status))) + '</div>' +
+        '<div class="vf-dim" style="font-size:var(--font-size-lg);line-height:var(--font-size-lg--line-height)">' + esc(isStopping(job) ? stopLabel(job) : job.status === "running" ? (job.stage ? trText(job.stage.label) : L("云端正在渲染成片…", "Rendering video in cloud…")) : (job.demo ? L("演示任务已完成", "Demo Job Completed") : (STATUS_TEXT[job.status] || job.status))) + '</div>' +
         '<div class="vf-tip">' + esc(stageTipText) + '</div>' +
         '<div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:12px">' +
-        (canQuickRetry ? '<button class="scr-btn cta" id="stageRetryNewBtn">' + esc(L4("↻ 用原简报重新发起", "↻ Retry with Original Brief", "↻ 用原簡報重新發起", "↻ 원본 브리프로 새로 시작")) + '</button>' : "") +
+        (canQuickRetry ? '<button class="scr-btn cta" id="stageResumeBtn">' + esc(resumeLabel()) + '</button>' : "") +
         (steps.length ? '<button class="scr-btn' + (canQuickRetry ? "" : " cta") + '" id="goLiveBtn">' + L("查看云端实况过程 →", "View Live Sandbox →") + '</button>' : "") +
         '</div></div>';
       var gl = document.getElementById("goLiveBtn");
       if (gl) gl.onclick = function () { S.tab = "live"; S.userPinnedTab = true; renderWorkspace(); };
-      var sr = document.getElementById("stageRetryNewBtn");
-      if (sr) sr.onclick = function () { retryJobAsNew(job); };
+      var sr = document.getElementById("stageResumeBtn");
+      if (sr) {
+        sr.disabled = Boolean(S.sending || S.stopping);
+        sr.onclick = function () { resumeJob(job); };
+      }
     }
   }
 
@@ -6367,7 +7140,9 @@ scrTop.innerHTML = '<span class="scr-path">' + L("逐帧多轨工作台", "Multi
       var isPortrait = p.height > p.width;
       var vpStyle = isPortrait ? "height:100%;aspect-ratio:" + p.width + "/" + p.height : "width:min(100%, 440px);aspect-ratio:" + p.width + "/" + p.height;
       var mediaHtml = vidArt
-        ? '<video id="wbVideoEl" muted playsinline preload="auto" src="' + esc(vidArt.media_url) + '"></video>'
+        ? '<video id="wbVideoEl" muted playsinline preload="auto" data-file-id="' + esc(vidArt.file_id) + '"' +
+          ' data-proxy-url="' + esc(vidArt.media_url) + '"' +
+          ' data-src="' + esc(vidArt.media_url) + '" src="' + esc(vidArt.media_url) + '"></video>'
         : (coverUrl ? '<img id="wbCoverEl" class="wb-bg-img" src="' + esc(coverUrl) + '" alt="" />' : '<div style="font:12px var(--config-font-mono);color:var(--screen-muted)">FRAME CANVAS PREVIEW</div>');
 
       scrBody.innerHTML =
@@ -6435,6 +7210,9 @@ scrTop.innerHTML = '<span class="scr-path">' + L("逐帧多轨工作台", "Multi
       wbRenderInspector();
       wbSetFrame(S.wb.frame, true);
       wbSyncUndoButtons();
+      if (vidArt) wireVideoDirectFallback(document.getElementById("wbVideoEl"), job.session_id, vidArt.file_id);
+    } else if (vidArt && vidArt.media_url) {
+      syncVideoProxyUrl(document.getElementById("wbVideoEl"), vidArt.media_url);
     }
 
     var wbTh = document.getElementById("stageTheaterBtn");
@@ -6542,9 +7320,33 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
   $("sidebarCollapseBtn").onclick = function () { setSidebarCollapsed(true, true); };
   $("sidebarExpandBtn").onclick = function () { setSidebarCollapsed(false, true); };
   window.addEventListener("resize", function () {
+    closeTaskContextMenu();
     if (!S.sidebarUserTouched) {
       setSidebarCollapsed(window.innerWidth < 1060, false);
     }
+  });
+  window.addEventListener("blur", closeTaskContextMenu);
+  $("sbTaskList").addEventListener("scroll", closeTaskContextMenu, { passive: true });
+  $("histPanel").addEventListener("scroll", closeTaskContextMenu, { passive: true });
+  if ($("taskCtxMenu")) {
+    $("taskCtxMenu").addEventListener("click", function (e) { e.stopPropagation(); });
+    $("taskCtxMenu").addEventListener("contextmenu", function (e) { e.preventDefault(); e.stopPropagation(); });
+  }
+  if ($("taskCtxCopyIdBtn")) {
+    $("taskCtxCopyIdBtn").onclick = async function (e) {
+      e.stopPropagation();
+      var sid = S.ctxMenuJobId;
+      closeTaskContextMenu();
+      if (!sid) return;
+      var ok = await copyTextToClipboard(sid);
+      showToast(ok ? copyTaskIdOkLabel() : copyTaskIdErrLabel(), !ok);
+    };
+  }
+  document.addEventListener("contextmenu", function (e) {
+    if (!S.ctxMenuJobId) return;
+    var t = e.target;
+    if (t && typeof t.closest === "function" && (t.closest("#taskCtxMenu") || t.closest("[data-job-row]"))) return;
+    closeTaskContextMenu();
   });
 
   $("taskSearchInput").addEventListener("input", function () {
@@ -6570,7 +7372,12 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     }
   };
   async function reloadWorkspaceForAuthChange() {
+    ++S.workspaceSeq;
+    ++S.jobOpSeq;
     stopPoll();
+    S.drafts.clear();
+    $("draft").value = "";
+    clearMountedAssets();
     if (S.bgPollTimer) { clearTimeout(S.bgPollTimer); S.bgPollTimer = null; }
     try {
       var listRes = await callTool("video_list", {});
@@ -6751,8 +7558,8 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     });
   }
 
-  async function stageSingleBrowserFile(file) {
-    if (S.assets.length >= 24) {
+  async function stageSingleBrowserFile(file, assets) {
+    if (assets.length >= 24) {
       showErr(L("单次最多挂载 24 个本地素材文件", "Up to 24 local media files can be attached per request"));
       return;
     }
@@ -6777,7 +7584,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
       thumbUrl: thumbUrl,
       uploading: true
     };
-    S.assets.push(item);
+    assets.push(item);
     renderMounted();
     renderComposerPills();
 
@@ -6808,7 +7615,8 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
       item.uploading = false;
     } catch (err) {
       if (item.thumbUrl && window.URL && URL.revokeObjectURL) URL.revokeObjectURL(item.thumbUrl);
-      S.assets = S.assets.filter(function (x) { return x.id !== item.id; });
+      var index = assets.indexOf(item);
+      if (index >= 0) assets.splice(index, 1);
       showErr(L("挂载素材失败：", "Failed to attach media: ") + err.message);
     }
     renderMounted();
@@ -6820,11 +7628,12 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     if (!list.length) return;
     closeAllPops();
     $("errBanner").classList.add("hidden");
+    var assets = S.assets;
     for (var i = 0; i < list.length; i++) {
-      if (S.assets.length >= 24) { showErr(L("单次最多挂载 24 个本地素材文件", "Up to 24 local media files can be attached per request")); break; }
-      await stageSingleBrowserFile(list[i]);
+      if (assets.length >= 24) { showErr(L("单次最多挂载 24 个本地素材文件", "Up to 24 local media files can be attached per request")); break; }
+      await stageSingleBrowserFile(list[i], assets);
     }
-    $("draft").focus();
+    if (S.assets === assets) $("draft").focus();
   }
 
   $("assetPickBtn").onclick = function () {
@@ -7053,55 +7862,99 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(false); }
   });
 
-  async function submit(interruptMode) {
-    var wantInterrupt = interruptMode === true;
-    var text = $("draft").value.trim();
-    var readyPaths = S.assets.map(function (a) { return a.path; }).filter(Boolean);
-    if (!text && S.current && readyPaths.length) {
+  async function submit(interruptMode, quickResume) {
+    var sid = S.current;
+    var workspace = S.workspaceSeq;
+    var curJob = currentJob();
+    var hasDeliveredVideo = Boolean(curJob && Array.isArray(curJob.artifacts) && curJob.artifacts.some(function (a) {
+      return a && (a.kind === "video" || /\.(mp4|mov|webm)$/i.test(a.filename || ""));
+    }));
+    var canQuickResume = Boolean(curJob && (curJob.status === "failed" || curJob.status === "cancelled"));
+    var recovering = Boolean(quickResume
+      ? canQuickResume
+      : (curJob && (curJob.status === "failed" || (curJob.status === "cancelled" && !hasDeliveredVideo))));
+    if (S.sending || S.retrying || S.stopping || (curJob && (curJob.terminated || curJob.cancel_pending))) return;
+    if (quickResume && (!canQuickResume || quickResume.session_id !== sid)) return;
+    var draft = $("draft").value;
+    var text = quickResume ? L4("继续原工程，复用可用镜头，仅补齐缺失或失败的部分并交付成片。",
+          "Continue this project. Reuse valid shots, replace only missing or failed shots and deliver the final video.",
+          "繼續原專案，沿用可用鏡頭，僅補齊缺失或失敗的部分並交付成片。",
+          "현재 프로젝트에서 기존 장면을 재사용하고 누락되거나 실패한 장면만 보완해 완성하세요.") : draft.trim();
+    var assets = S.assets.slice();
+    var readyPaths = assets.map(function (a) { return a.path; }).filter(Boolean);
+    if (!text && sid && readyPaths.length) {
       text = L("请结合新挂载的素材继续制作与混剪", "Please incorporate the newly attached media assets into the video edit");
     }
-    if (!text || S.sending || S.retrying || S.uploadingSkill || S.assets.some(function (a) { return a.uploading; })) return;
-    S.jobOpSeq += 1;
+    if (!text || S.uploadingSkill || assets.some(function (a) { return a.uploading; })) return;
+    ++S.jobOpSeq;
     stopPoll();
     S.sending = true;
-    $("sendBtn").disabled = true;
-    $("pivotBtn").disabled = true;
+    S.retrying = !!quickResume;
     closeAllPops();
+    renderAll(true);
     try {
       var job;
-      if (S.current) {
-        S.tab = "live";
-        S.userPinnedTab = true;
-        S.liveFollow = true;
-        var curJob = currentJob();
+      if (sid) {
         var prevRes = (curJob && curJob.spec && curJob.spec.resolution) ? normRes(curJob.spec.resolution) : normRes(S.defaultResolution);
-        var revArgs = { session_id: S.current, instruction: text, model: S.model, video_model: S.videoModel };
+        var revArgs = { session_id: sid, instruction: text, model: S.model, video_model: S.videoModel };
         if (normRes(S.resolution) !== prevRes) revArgs.resolution = normRes(S.resolution);
-        if (wantInterrupt) revArgs.interrupt = true;
-        if (readyPaths.length) revArgs.assets = readyPaths;
+        if (recovering) revArgs.resume_only = true;
+        else if (interruptMode === true) revArgs.interrupt = true;
+        if (!quickResume && readyPaths.length) revArgs.assets = readyPaths;
         if (S.skillsTouched) revArgs.skills = S.selectedSkills.slice();
         job = await callTool("video_revise", revArgs, 180000);
-        clearMountedAssets();
-        S.skillsTouched = false;
       } else {
         var args = { prompt: text, model: S.model, video_model: S.videoModel, aspect_ratio: S.aspect, resolution: normRes(S.resolution), fps: Number(S.fps) || 30, motion_mode: S.mode, skills: S.selectedSkills.slice() };
         if (S.dur) args.duration_seconds = Number(S.dur);
         if ($("styleField").value.trim()) args.style = $("styleField").value.trim();
         if (readyPaths.length) args.assets = readyPaths;
         job = await callTool("video_create", args, 240000);
-        clearMountedAssets();
-        S.skillsTouched = false;
       }
-      $("draft").value = "";
-      autosize();
-      $("errBanner").classList.add("hidden");
-      S.pollFailures = 0;
+      if (workspace !== S.workspaceSeq) return;
       upsertJob(job);
-      selectJob(job.session_id);
+      // A successful reply belongs to the submitted session, even after navigation.
+      var current = S.current === sid;
+      var saved = S.drafts.get(sid);
+      if (!quickResume) {
+        if (current && $("draft").value === draft) $("draft").value = "";
+        if (saved && saved.text === draft) saved.text = "";
+        var owner = current ? S.assets : saved && saved.assets;
+        if (owner) assets.forEach(function (a) {
+          var i = owner.indexOf(a);
+          if (i < 0) return;
+          owner.splice(i, 1);
+          if (a.thumbUrl) URL.revokeObjectURL(a.thumbUrl);
+        });
+        if (saved && !saved.text && !saved.assets.length) S.drafts.delete(sid);
+      }
+      if (current) {
+        ++S.jobOpSeq;
+        $("errBanner").classList.add("hidden");
+        S.pollFailures = 0;
+        if (!sid) selectJob(job.session_id);
+        else {
+          if (revArgs.skills && JSON.stringify(revArgs.skills) === JSON.stringify(S.selectedSkills)) S.skillsTouched = false;
+          S.tab = "live";
+          S.userPinnedTab = true;
+          S.liveFollow = true;
+          schedulePoll(sid, 1400, false, true);
+        }
+      }
       ensureBgPolling();
-    } catch (err) { showErr(err.message); }
-    S.sending = false;
-    renderComposerPills();
+    } catch (err) {
+      if (workspace !== S.workspaceSeq) return;
+      if (S.current === sid) showErr(err.message);
+      if (sid) {
+        if (S.current === sid) schedulePoll(sid, 1400);
+        else refreshBackgroundJob(sid, false);
+      }
+    } finally {
+      S.sending = false;
+      S.retrying = false;
+      renderMounted();
+      autosize();
+      renderAll(true);
+    }
   }
 $("sendBtn").onclick = function () { submit(false); };
   $("pivotBtn").onclick = function () { submit(true); };
@@ -7111,32 +7964,53 @@ $("sendBtn").onclick = function () { submit(false); };
   function isDownloading(job) {
     return !!(job && (job.artifacts || []).some(function (a) { return a.download_status === "downloading"; }));
   }
-  function schedulePoll(id, ms) {
+  function schedulePoll(id, ms, preferCache, allowAutoResume) {
+    if (S.current !== id) return;
     stopPoll();
-    S.pollTimer = setTimeout(function () { pollJob(id); }, ms || 3000);
+    S.pollTimer = setTimeout(function () { pollJob(id, preferCache, allowAutoResume); }, ms || 3000);
   }
-  async function pollJob(id, preferCache) {
+  async function pollJob(id, preferCache, allowAutoResume) {
     var opAtStart = S.jobOpSeq;
     try {
       var curJ = currentJob();
+      var prevJobForId = S.jobs.find(function (j) { return j.session_id === id; }) || curJ;
+      var prevArts = (prevJobForId && prevJobForId.artifacts) || [];
       var prevVidCount = ((curJ && curJ.artifacts) || []).filter(function (a) { return a.kind === "video" && a.media_url; }).length;
-      var job = await callTool("video_status", { session_id: id, prefer_cache: !!preferCache });
+      var prevArtStatusSig = artifactStatusSignature(prevJobForId);
+      var prevWasCompacted = Boolean(prevJobForId && prevJobForId.transcript_compacted);
+      var prevTrLen = ((prevJobForId && prevJobForId.transcript) || []).length;
+      var job = await callTool("video_status", { session_id: id, prefer_cache: !!preferCache, allow_auto_resume: allowAutoResume === true });
       if (S.jobOpSeq !== opAtStart) return;
       var hadPollErr = (S.pollFailures || 0) > 0;
       S.pollFailures = 0;
       S.lastPollOkAt = Date.now();
-      if (hadPollErr) $("errBanner").classList.add("hidden");
+      if (hadPollErr) clearErrBySource("");
       upsertJob(job);
       if (S.current !== id) return;
+      var newlyFailed = ((job && job.artifacts) || []).find(function (a) {
+        if (a.download_status !== "error") return false;
+        var prev = prevArts.find(function (p) { return p.file_id === a.file_id; });
+        return !prev || prev.download_status !== "error";
+      });
+      if (newlyFailed) {
+        showErr(newlyFailed.filename + " · " + (newlyFailed.download_error || L4("下载失败，请点击重试", "Download failed, please click Retry", "下載失敗，請點擊重試", "다운로드 실패, 재시도를 눌러주세요")));
+      }
       var nextVidCount = ((job && job.artifacts) || []).filter(function (a) { return a.kind === "video" && a.media_url; }).length;
+      var nextArtStatusSig = artifactStatusSignature(job);
+      var nextTrLen = ((job && job.transcript) || []).length;
+      var transcriptHydrated = prevWasCompacted || Boolean(job && job.transcript_compacted) || nextTrLen !== prevTrLen;
       if (nextVidCount > prevVidCount) {
         S.selectedFileId = null;
         S.tab = "stage";
         S.userPinnedTab = false;
       }
-      renderAll(false);
-      if (job.status === "running") schedulePoll(id, 3000);
-      else if (isDownloading(job)) schedulePoll(id, 1400);
+      if (preferCache && prevJobForId && prevJobForId.status === job.status && job.status !== "running" && !transcriptHydrated && nextVidCount === prevVidCount && prevArtStatusSig === nextArtStatusSig) {
+        patchDownloadProgressInPlace(job);
+      } else {
+        renderAll(false);
+      }
+      if (job.status === "running") schedulePoll(id, 3000, false, !job.cancel_pending);
+      else if (isDownloading(job)) schedulePoll(id, 1400, true);
     } catch (err) {
       if (S.jobOpSeq !== opAtStart) return;
       S.pollFailures = (S.pollFailures || 0) + 1;
@@ -7144,7 +8018,7 @@ $("sendBtn").onclick = function () { submit(false); };
       if (S.pollFailures >= 2) showErr(err.message);
       var activeJob = currentJob();
       if (S.current === id && activeJob && (activeJob.status === "running" || isDownloading(activeJob))) {
-        schedulePoll(id, Math.min(12000, 3000 * S.pollFailures));
+        schedulePoll(id, Math.min(12000, 3000 * S.pollFailures), activeJob.status !== "running", allowAutoResume);
       }
     }
   }
@@ -7161,11 +8035,26 @@ $("sendBtn").onclick = function () { submit(false); };
     }
   }
 
+  // Keep unsent text and attachments with the session that owns them.
+  function switchComposer(id) {
+    if (S.current === id) return;
+    var text = $("draft").value;
+    if (text || S.assets.length) S.drafts.set(S.current, { text: text, assets: S.assets });
+    var saved = S.drafts.get(id);
+    S.drafts.delete(id);
+    S.current = id;
+    $("draft").value = saved ? saved.text : "";
+    S.assets = saved ? saved.assets : [];
+    renderMounted();
+    autosize();
+  }
+
   function selectJob(id) {
     S.jobOpSeq += 1;
     stopPoll();
     wbStopPlay();
-    S.current = id;
+    switchComposer(id);
+    ensureBgPolling();
     var j = currentJob();
     applyJobModelSelection(j);
     syncParamButtons();
@@ -7178,15 +8067,15 @@ $("sendBtn").onclick = function () { submit(false); };
     S.openThinkings.clear();
     S.pollFailures = 0;
     renderAll(true);
-    pollJob(id, Boolean(j && j.status !== "running" && j.credits_used !== null && j.credits_used !== undefined));
+    pollJob(id, Boolean(j && j.status !== "running" && j.credits_used !== null && j.credits_used !== undefined && hasVideoArtifact(j)), Boolean(j && j.status === "running" && !j.cancel_pending));
   }
 
   function startNewDraft() {
     S.jobOpSeq += 1;
     stopPoll();
     wbStopPlay();
-    S.current = null;
-    S.sending = false;
+    switchComposer(null);
+    ensureBgPolling();
     S.pollFailures = 0;
     S.model = S.preferredModel || S.defaultModel || "ultimate";
     S.videoModel = S.preferredVideoModel || S.defaultVideoModel || "video_happywan_prime";
@@ -7213,67 +8102,36 @@ $("sendBtn").onclick = function () { submit(false); };
     syncParamButtons();
   }
 
-  async function retryJobAsNew(job) {
-    if (!job || S.retrying || S.sending) return;
-    var promptText = jobPromptOf(job);
-    if (!promptText) {
-      prefillDraftFromJob(job);
-      return;
-    }
-    S.jobOpSeq += 1;
-    stopPoll();
-    S.retrying = true;
-    S.sending = false;
-    renderFeed(true);
-    renderComposerPills();
-    try {
-      if (job.status === "running") {
-        try {
-          var cancelled = await callTool("video_cancel", { session_id: job.session_id, archive: false }, 20000);
-          if (cancelled && cancelled.session_id) upsertJob(cancelled);
-        } catch (cancelErr) { /* best-effort cancel before spawning fresh session */ }
-      }
-      applySpecFromJobForRetry(job);
-      var sp = job.spec || {};
-      var createArgs = {
-        prompt: promptText,
-        model: S.model || sp.model || S.defaultModel || "ultimate",
-        video_model: S.videoModel || sp.video_model || S.defaultVideoModel || "video_happywan_prime",
-        aspect_ratio: S.aspect || sp.aspect_ratio || "16:9",
-        resolution: normRes(S.resolution || sp.resolution || S.defaultResolution || "720P"),
-        fps: Number(S.fps || sp.fps) || 30,
-        motion_mode: S.mode || sp.motion_mode || "auto",
-        skills: S.selectedSkills.slice()
-      };
-      if (S.dur) createArgs.duration_seconds = Number(S.dur);
-      if ($("styleField") && $("styleField").value.trim()) createArgs.style = $("styleField").value.trim();
-      var readyPaths = S.assets.map(function (a) { return a.path; }).filter(Boolean);
-      if (readyPaths.length) createArgs.assets = readyPaths;
-      var newJob = await callTool("video_create", createArgs, 240000);
-      clearMountedAssets();
-      S.skillsTouched = false;
-      $("errBanner").classList.add("hidden");
-      S.pollFailures = 0;
-      S.retrying = false;
-      upsertJob(newJob);
-      selectJob(newJob.session_id);
-      ensureBgPolling();
-      return;
-    } catch (err) {
-      showErr(err.message);
-    }
-    S.retrying = false;
-    renderAll(true);
+  function resumeLabel() {
+    return S.retrying ? L4("正在继续…", "Resuming…", "正在繼續…", "재개 중…")
+      : L4("继续生成", "Resume generation", "繼續產生", "생성 계속");
+  }
+
+  function resumeJob(job) {
+    if (job) return submit(false, job);
   }
 
   async function prefillDraftFromJob(job) {
-    if (!job) return;
+    if (!job || S.current !== job.session_id || S.sending || S.stopping) return;
+    if (job.prompt_compacted) {
+      var seq = S.jobOpSeq;
+      try { job = await callTool("video_status", { session_id: job.session_id, prefer_cache: true }); }
+      catch (err) { if (seq === S.jobOpSeq) showErr(err.message); return; }
+      if (seq !== S.jobOpSeq) return;
+      if (job.status === "running") {
+        upsertJob(job);
+        renderAll(true);
+        schedulePoll(job.session_id, 1400);
+        return;
+      }
+    }
+    if (S.drafts.has(null) || $("draft").value.trim() || S.assets.length) {
+      showErr(L4("请先处理未发送的草稿和附件。", "Review pending drafts and attachments first.", "請先處理未傳送的草稿和附件。", "먼저 미전송 초안과 첨부 파일을 확인하세요."));
+      return;
+    }
     var keepModel = S.model;
     var keepVideoModel = S.videoModel;
     var keepRes = S.resolution;
-    if (job.status === "running") {
-      await terminateJob(job.session_id, false);
-    }
     var promptText = jobPromptOf(job);
     startNewDraft();
     S.model = keepModel || (job.spec && job.spec.model) || S.defaultModel || "ultimate";
@@ -7283,61 +8141,76 @@ $("sendBtn").onclick = function () { submit(false); };
     $("draft").value = promptText;
     autosize();
     renderAll(true);
+    if (job.spec && job.spec.mounted_names && job.spec.mounted_names.length) {
+      showErr(L4("新草稿需要重新挂载原素材。", "Attach the original media again for this draft.", "新草稿需要重新掛載原素材。", "이 초안에 원본 미디어를 다시 첨부하세요."));
+    }
     $("draft").focus();
   }
 
   // 后台并发任务轻量状态巡检：当左侧栏存在多个「进行中」任务时，每 9 秒静默同步一次非当前任务状态
+  async function refreshBackgroundJob(id, allowAutoResume) {
+    var original = S.jobs.find(function (j) { return j.session_id === id; });
+    if (!original || S.current === id) return;
+    try {
+      var updated = await callTool("video_status", { session_id: id, allow_auto_resume: !!allowAutoResume && !original.cancel_pending }, 15000);
+      if (S.current === id || !S.jobs.includes(original)) return;
+      upsertJob(updated);
+      renderNav();
+      ensureBgPolling();
+    } catch (e) { /* keep the last known state */ }
+  }
+
   function ensureBgPolling() {
     if (S.bgPollTimer) return;
-    var hasBgRunning = S.jobs.some(function (j) { return j.session_id !== S.current && j.status === "running"; });
-    if (!hasBgRunning) return;
+    function background(j) { return j.session_id !== S.current && j.status === "running"; }
+    if (!S.jobs.some(background)) return;
     S.bgPollTimer = setTimeout(async function () {
-      S.bgPollTimer = null;
-      var targets = S.jobs.filter(function (j) { return j.session_id !== S.current && j.status === "running"; }).slice(0, 3);
+      var targets = S.jobs.filter(background).slice(0, 3);
       for (var i = 0; i < targets.length; i++) {
-        try {
-          var updated = await callTool("video_status", { session_id: targets[i].session_id }, 15000);
-          upsertJob(updated);
-        } catch (e) { /* ignore transient bg poll error */ }
+        await refreshBackgroundJob(targets[i].session_id, true);
       }
-      renderNav();
+      S.bgPollTimer = null;
       ensureBgPolling();
     }, 9000);
   }
 
   async function terminateJob(id, archive) {
-    if (!id || S.stopping) return;
-    S.jobOpSeq += 1;
-    if (S.current === id) stopPoll();
-    S.stopping = true;
-    S.sending = false;
-    $("composerStopBtn").disabled = true;
-    renderComposerPills();
+    if (!id || S.stopping || S.sending) return;
+    var target = S.jobs.find(function (j) { return j.session_id === id; });
+    if (!archive && isStopping(target)) return;
+    var workspace = S.workspaceSeq;
+    if (S.current === id) { ++S.jobOpSeq; stopPoll(); }
+    S.stopping = id;
+    renderAll(true);
     try {
       var res = await callTool("video_cancel", { session_id: id, archive: !!archive });
+      if (workspace !== S.workspaceSeq) return;
       if (archive) {
         S.jobs = S.jobs.filter(function (j) { return j.session_id !== id; });
         if (S.current === id) {
-          stopPoll();
-          S.current = S.jobs.length ? S.jobs[0].session_id : null;
-          S.selectedFileId = null;
+          if (S.jobs.length) selectJob(S.jobs[0].session_id);
+          else startNewDraft();
         }
+        S.drafts.delete(id);
       } else {
         upsertJob(res);
-        if (S.current === id) stopPoll();
+        if (S.current === id && res.status === "running") schedulePoll(id, 1400);
+        ensureBgPolling();
       }
-      S.pollFailures = 0;
-      S.stopping = false;
-      S.sending = false;
-      renderAll(true);
     } catch (err) {
+      if (workspace !== S.workspaceSeq) return;
+      if (!archive && err.code === "video/cancel-pending") {
+        var latest = S.jobs.find(function (j) { return j.session_id === id; });
+        if (latest && latest.status === "running") upsertJob(Object.assign({}, latest, { cancel_pending: true }));
+      } else {
+        showErr(err.message);
+      }
+      if (S.current === id) schedulePoll(id, 1400);
+      else refreshBackgroundJob(id, false);
+    } finally {
       S.stopping = false;
-      S.sending = false;
-      renderFeed(true);
-      showErr(err.message);
+      renderAll(true);
     }
-    $("composerStopBtn").disabled = false;
-    renderComposerPills();
   }
 
   $("composerStopBtn").onclick = function () { if (S.current) terminateJob(S.current, false); };
@@ -7366,13 +8239,22 @@ $("sendBtn").onclick = function () { submit(false); };
     }
   })();
 
-  async function startDownload(sessionId) {
+  async function startDownload(sessionId, fileId, forceRetry) {
+    var workspace = S.workspaceSeq;
     try {
-      var out = await callTool("video_download", { session_id: sessionId, background: true });
+      var args = { session_id: sessionId, background: true };
+      if (fileId) args.file_id = fileId;
+      if (forceRetry) args.force_retry = true;
+      var out = await callTool("video_download", args);
+      if (workspace !== S.workspaceSeq) return;
       if (out && out.job) upsertJob(out.job);
+      if (S.current !== sessionId) return;
       renderAll(true);
-      schedulePoll(sessionId, 1400);
-    } catch (err) { showErr(err.message); }
+      if (isDownloading(currentJob())) schedulePoll(sessionId, 1400, true);
+    } catch (err) {
+      if (workspace !== S.workspaceSeq) return;
+      showErr(err.message);
+    }
   }
 
   /* ---------- 左右分栏拖拽调节 ---------- */
@@ -7407,6 +8289,11 @@ var rect = $("shell").getBoundingClientRect();
     if ((e.metaKey || e.ctrlKey) && (e.key === "b" || e.key === "B")) {
       e.preventDefault();
       setSidebarCollapsed(!S.sidebarCollapsed, true);
+      return;
+    }
+    if (e.key === "Escape" && S.ctxMenuJobId) {
+      e.preventDefault();
+      closeTaskContextMenu();
       return;
     }
     if (e.key === "Escape" && S.theater) {
@@ -7447,7 +8334,7 @@ var rect = $("shell").getBoundingClientRect();
       try {
         var init = await rpc("ui/initialize", {
           protocolVersion: PROTOCOL,
-          appInfo: { name: "qoder-video", version: "0.6.7" },
+          appInfo: { name: "qoder-video", version: "0.6.8" },
           appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] }
         }, 10000);
         if (init && init.hostContext) applyHostContext(init.hostContext);
@@ -7501,7 +8388,8 @@ var rect = $("shell").getBoundingClientRect();
     ensureBgPolling();
     if (S.current) {
       var j = currentJob();
-      if (j && (j.status === "running" || isDownloading(j))) schedulePoll(S.current, 1800);
+      if (j && j.status === "running") schedulePoll(S.current, 1800, false, !j.cancel_pending);
+      else if (j && isDownloading(j)) schedulePoll(S.current, 1400, true);
       else if (j && j.transcript_compacted) pollJob(S.current, true);
     }
   }
