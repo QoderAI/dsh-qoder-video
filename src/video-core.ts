@@ -488,7 +488,7 @@ const DEMO_SCOPE = Object.freeze({
 });
 
 function isEphemeralSdkTokenScope(accountScope) {
-  return typeof accountScope === "string" && accountScope.startsWith("sdk_tok:");
+  return typeof accountScope === "string" && (accountScope.startsWith("sdk_tok:") || accountScope.startsWith("tok:"));
 }
 
 function hasConcreteAccountScope(accountScope) {
@@ -502,7 +502,7 @@ function canRebindJobAfterCloudVerify(rawJob, auth, scope) {
   if (rawJob.profile_key && rawJob.profile_key !== scope.profile_key) return false;
   if (rawJob.base_url && trimBase(rawJob.base_url) !== scope.base_url) return false;
   if (!hasConcreteAccountScope(rawJob.account_scope)) return true;
-  if (auth?.kind === "sdk" && isEphemeralSdkTokenScope(rawJob.account_scope)) return true;
+  if (isEphemeralSdkTokenScope(rawJob.account_scope)) return true;
   return false;
 }
 
@@ -636,7 +636,7 @@ function canMergePersistedJobDownloads(prev, next) {
   if (prev.profile_key && next.profile_key && prev.profile_key !== next.profile_key) return false;
   if (prev.base_url && next.base_url && trimBase(prev.base_url) !== trimBase(next.base_url)) return false;
   if (!hasConcreteAccountScope(prev.account_scope) || isEphemeralSdkTokenScope(prev.account_scope)) {
-    return hasConcreteAccountScope(next.account_scope) && String(next.account_scope).startsWith("sdk");
+    return hasConcreteAccountScope(next.account_scope);
   }
   return false;
 }
@@ -5348,7 +5348,7 @@ async function reconcileLegacyJobsForScope(auth) {
     if (!j?.session_id) return;
     const needsCloudRebind =
       !hasConcreteAccountScope(j.account_scope) ||
-      (auth.kind === "sdk" && isEphemeralSdkTokenScope(j.account_scope) && j.account_scope !== scope.account_scope);
+      (isEphemeralSdkTokenScope(j.account_scope) && j.account_scope !== scope.account_scope);
     if (!needsCloudRebind) return;
     if (j.base_url && trimBase(j.base_url) !== scope.base_url) return;
     const jobBiz = typeof j.workspace_biz === "string" ? j.workspace_biz : "";

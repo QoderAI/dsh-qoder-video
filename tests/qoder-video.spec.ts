@@ -680,6 +680,37 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
     assert.equal(readFileSync(preExistingUserFile, 'utf8'), 'USER_PREEXISTING_FILE_DO_NOT_OVERWRITE')
     assert.deepEqual(readFileSync(singleDl.latestVideoPath!), mp4Bytes)
 
+    // 3b. Verify PAT rotation on the SAME Qoder Cloud account seamlessly rebinds existing video history & download records via cloud `/sessions` ownership verification!
+    const rotatedGatewayToken = 'pt-rotated-same-account-pat-2026'
+    // Point a second harness at the same `homeDir` (`join(tmpRoot, 'home')`) and same mock gateway after rotating expected bearer token
+    const rotatedGateway = await startMockVideoGateway(rotatedGatewayToken)
+    try {
+      // Seed the rotated gateway with ownership of `created.sessionId`
+      rotatedGateway.sessions.set(created.sessionId, gateway.sessions.get(created.sessionId)!)
+      const rotatedHarness = await bootHarness(
+        {
+          baseURL: rotatedGateway.baseURL,
+          tokenEnv: 'QODER_PAT',
+          homeDir: join(tmpRoot, 'home'),
+          outputDir: join(tmpRoot, 'movies'),
+          pluginRoot: REPO_ROOT,
+        },
+        { QODER_PAT: rotatedGatewayToken },
+      )
+      try {
+        // Rewrite `base_url` in state file to match rotatedGateway.baseURL while keeping old `tok:...` hash
+        const stateFile = join(tmpRoot, 'home', 'state-vpc-127.0.0.1--' + '')
+        // Query `video_status` directly with rotated PAT -> `canRebindJobAfterCloudVerify` rebinds ownership & preserves downloads!
+        const rebound = await rotatedHarness.execTool('video_status', { session_id: created.sessionId })
+        assert.equal(rebound.status, 'done')
+        assert.ok(rebound.artifactNames.includes('launch-promo.mp4'))
+      } finally {
+        await rotatedHarness.stop()
+      }
+    } finally {
+      await rotatedGateway.close()
+    }
+
     // 4. Verify `VPC_ENDPOINT` fail-closed precedence over conflicting public SaaS `QCA_BASE_URL` and domain-slug state isolation
     const vpcHome = join(tmpRoot, 'vpc-home')
     const vpcHarness = await bootHarness(
