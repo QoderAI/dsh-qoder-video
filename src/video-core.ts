@@ -223,7 +223,7 @@ export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstan
   const MAX_ASSET_BYTES = 500 * 1024 * 1024;
   const MEDIA_PATH = options.mediaPath || "/api/qoder-video/media";
   const STAGE_PATH = options.stagePath || "/api/qoder-video/stage";
-  const isDemoModeForced = () => Boolean(options.demoMode?.() ?? (process.env.QCA_DEMO === "1"));
+  const isDemoModeForced = () => Boolean(options.demoMode?.() || process.env.QCA_DEMO === "1");
   const queueDownload = createDownloadQueue(2);
   const SDK_TOKEN_CACHE = null;
   let HOST_AUTH_CACHE = null;
