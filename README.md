@@ -21,8 +21,8 @@
 - **运行中双模式实时插话（`Steer` / `⚡ 打断重调`）与原工程断点继续（`resume_only`）**：
   - 云端渲染期间支持 **`插话 ↑`**（底层通过 `POST /sessions/{id}/events` `busy_mode: "steer"` 零打断排队注入）与 **`⚡ 打断重调`**（`interrupt: true` 立即 `POST /sessions/{id}/cancel` 终止当前耗时镜头并转向新简报）。
   - 任务终止或异常中断后，支持点击工作台 **「继续生成」**（或调用 `video_revise({ resume_only: true })` / `/qoder-video resume <session_id>`）在原会话空闲时复用 `/data/work` 已生成镜头继续出片；制作中巡检遇到瞬时网络闪断（`:50057` / `stream_interrupted`）时自动幂等续跑（每轮上限 **2 次**）。
-- **双端网关、专有版 `VPC_ENDPOINT` 与账号作用域全隔离**：
-  - 支持国际版（`https://api.qoder.com/api/v1/cloud`）、国内版（`https://api.qoder.com.cn/api/v1/cloud`）以及专有版 `VPC_ENDPOINT` / 自定义企业网关（Fail-Closed 优先路由，本地状态按 `state-<slug>.json` 与账号作用域严格隔离）；无凭据时自动平滑降级为离线演示模式。
+- **双端网关、国内专有版 CN VPC 与账号作用域全隔离**：
+  - 支持国际版（`https://api.qoder.com/api/v1/cloud`）、国内版（`https://api.qoder.com.cn/api/v1/cloud`）以及国内专有版 CN VPC（`QODERCN_VPC_ENDPOINT` / `QODERCN_VPC_API_ENDPOINT` / `QODERCN_VPC_OPENAPI_ENDPOINT`，自动优先派生 `https://<tenant>-api.vpc.qoder.com.cn/api/v1/cloud` 并通过 `<tenant>-openapi.vpc.qoder.com.cn` 完成 SA Key 换票，遵循 Fail-Closed 闭环路由，本地状态按 `state-vpc-*.json` 与账号作用域严格隔离）；无凭据时自动平滑降级为离线演示模式。
 - **影院级流媒体放映厅与四轨逐帧精修工作台**：
   - 成片交付后即可在舞台通过 HTTP 206 Range 流式秒开播放（`F` 全屏放映，仅按需透传字节流、不抢占带宽，预签名过期 `401/403` 自动刷新重试），支持单个或全部产物断点续传（ETag `If-Range`）与防覆盖落盘至 `~/Movies/Qoder Video/<session_id>/`。
   - 内嵌四轨逐帧时间线工作台（**字卡与字幕轨 / 转场特效轨 / 分镜画面轨 / 音乐与音效轨**），支持逐帧裁剪、分割（`S`）、复制（`⌘D`）、撤销重做（`⌘Z`）并一键提交云端重渲染输出 `-v2.mp4` / `-v3.mp4`。
@@ -70,6 +70,9 @@
    ```bash
    echo 'QODER_PAT=pt-<your-qoder-pat>' >> ~/.dsh/.env
    # 若需直连企业空间，可改配：echo 'QODER_SA_KEY=sk-<your-sa-key>' >> ~/.dsh/.env
+   # 若使用国内专有版（CN VPC），同时配置专有接入域名与 OpenAPI 换票网关：
+   # echo 'QODERCN_VPC_ENDPOINT=https://<tenant>.vpc.qoder.com.cn' >> ~/.dsh/.env
+   # echo 'QODERCN_VPC_OPENAPI_ENDPOINT=https://<tenant>-openapi.vpc.qoder.com.cn' >> ~/.dsh/.env
    chmod 600 ~/.dsh/.env
    ```
 
@@ -84,6 +87,8 @@
        region: auto                        # auto | global (qoder.com) | cn (qoder.cn)
        gatewayEnv: prod                    # prod | test
        # baseURL: https://api.qoder.com/api/v1/cloud
+       # vpcEndpoint: https://<tenant>.vpc.qoder.com.cn
+       # vpcOpenapiEndpoint: https://<tenant>-openapi.vpc.qoder.com.cn
        videoModel: video_happywan_prime    # video_happywan_prime | video_happywan | video_wan | video_wan_prime | auto
        model: ultimate                     # 默认云端导演编排模型
        resolution: 720P                    # 720P | 1080P | 480P
@@ -163,7 +168,7 @@ npm pack            # 生成可由 dsh plugin add 直接安装的 .tgz 包
 | 路径 | 职责 |
 |---|---|
 | `src/index.ts` | Cordis 插件入口：`Config` schema、DSH 凭据解析、HTTP 路由 / 工具集 / 斜杠命令挂载 |
-| `src/video-core.ts` | 核心端云视频编排引擎（多实例隔离、双端网关路由、`qoder-video-agent:v10`、四阶段状态机、断流自愈、四轨工作台与 HTTP 206 流媒体实现） |
+| `src/video-core.ts` | 核心端云视频编排引擎（多实例隔离、双端与 CN VPC 网关路由、`qoder-video-agent:v11`、四阶段状态机、断流自愈、四轨工作台与 HTTP 206 流媒体实现） |
 | `src/api-routes.ts` | `/api/qoder-video/{studio,rpc,media,stage}` 宿主同源鉴权路由桥 |
 | `src/tools.ts` | 注册到 `ctx.tools` 的 6 个一等类型化视频工具（`video_create` / `status` / `revise` / `download` / `list` / `cancel`） |
 | `src/command.ts` | `/qoder-video` 斜杠命令解析与交互 |

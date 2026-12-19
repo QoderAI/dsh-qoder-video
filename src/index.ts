@@ -80,7 +80,7 @@ import {
   type VideoJobView,
   type VideoStageView,
 } from './video-core.ts'
-import { parseVpcEndpoint } from './vpc-endpoint.ts'
+import { parseVpcConfig } from './vpc-endpoint.ts'
 
 export {
   API_BASE_PATH,
@@ -138,8 +138,12 @@ export const name = PLUGIN_NAME
 export interface Config {
   /** Optional explicit Qoder Cloud Managed API base URL (overrides region auto-routing when set). */
   baseURL?: string
-  /** Optional VPC / custom enterprise endpoint (e.g. `https://<tenant>.vpc.qoder.com.cn`); also read from `VPC_ENDPOINT` in `~/.dsh/.env`. */
+  /** Optional CN VPC / custom enterprise main portal endpoint (e.g. `https://demo.vpc.qoder.com.cn`); also read from `QODERCN_VPC_ENDPOINT` (or legacy `VPC_ENDPOINT`) in `~/.dsh/.env`. */
   vpcEndpoint?: string
+  /** Optional explicit CN VPC Cloud Agents API gateway endpoint (e.g. `https://demo-api.vpc.qoder.com.cn`); also read from `QODERCN_VPC_API_ENDPOINT` in `~/.dsh/.env`. */
+  vpcApiEndpoint?: string
+  /** Optional CN VPC OpenAPI / SA Key token-exchange endpoint (e.g. `https://demo-openapi.vpc.qoder.com.cn`); also read from `QODERCN_VPC_OPENAPI_ENDPOINT` in `~/.dsh/.env`. */
+  vpcOpenapiEndpoint?: string
   /** Region routing when `baseURL` is unset: `auto` (default), `global` (`api.qoder.com`), or `cn` (`api.qoder.com.cn`). */
   region?: 'auto' | 'global' | 'cn'
   /** Gateway environment profile tag: `prod` (default) or `test` (for isolated state with a custom test `baseURL`). */
@@ -177,6 +181,8 @@ export interface Config {
 export const Config: z<Config> = z.object({
   baseURL: z.string().min(1),
   vpcEndpoint: z.string().min(1),
+  vpcApiEndpoint: z.string().min(1),
+  vpcOpenapiEndpoint: z.string().min(1),
   region: z.union(['auto', 'global', 'cn'] as const).default('auto'),
   gatewayEnv: z.union(['prod', 'test'] as const).default('prod'),
   tokenEnv: z.string().role('credential-ref').default('QODER_PAT'),
@@ -198,12 +204,12 @@ export const Config: z<Config> = z.object({
 type ResolvedConfig = Required<
   Omit<
     Config,
-    'baseURL' | 'vpcEndpoint' | 'token' | 'environmentId' | 'agentId' | 'outputDir' | 'homeDir' | 'demoStepMs' | 'pluginRoot'
+    'baseURL' | 'vpcEndpoint' | 'vpcApiEndpoint' | 'vpcOpenapiEndpoint' | 'token' | 'environmentId' | 'agentId' | 'outputDir' | 'homeDir' | 'demoStepMs' | 'pluginRoot'
   >
 > &
   Pick<
     Config,
-    'baseURL' | 'vpcEndpoint' | 'token' | 'environmentId' | 'agentId' | 'outputDir' | 'homeDir' | 'demoStepMs' | 'pluginRoot'
+    'baseURL' | 'vpcEndpoint' | 'vpcApiEndpoint' | 'vpcOpenapiEndpoint' | 'token' | 'environmentId' | 'agentId' | 'outputDir' | 'homeDir' | 'demoStepMs' | 'pluginRoot'
   >
 
 async function resolveSecret(ctx: Context, key: string): Promise<string | undefined> {
@@ -240,9 +246,22 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
-  if (resolved.vpcEndpoint !== undefined && resolved.vpcEndpoint.trim().length > 0) {
-    if (!parseVpcEndpoint(resolved.vpcEndpoint.trim())) {
-      throw new Error(`qoder-video: vpcEndpoint is not a valid non-public HTTP(S) VPC endpoint: ${resolved.vpcEndpoint}`)
+  if (
+    (resolved.vpcEndpoint !== undefined && resolved.vpcEndpoint.trim().length > 0) ||
+    (resolved.vpcApiEndpoint !== undefined && resolved.vpcApiEndpoint.trim().length > 0) ||
+    (resolved.vpcOpenapiEndpoint !== undefined && resolved.vpcOpenapiEndpoint.trim().length > 0)
+  ) {
+    try {
+      parseVpcConfig({
+        vpcEndpoint: resolved.vpcEndpoint?.trim() ?? '',
+        vpcApiEndpoint: resolved.vpcApiEndpoint?.trim() ?? '',
+        vpcOpenapiEndpoint: resolved.vpcOpenapiEndpoint?.trim() ?? '',
+        source: 'config',
+        strict: true,
+      })
+    } catch {
+      const bad = resolved.vpcEndpoint ?? resolved.vpcApiEndpoint ?? resolved.vpcOpenapiEndpoint
+      throw new Error(`qoder-video: vpcEndpoint is not a valid non-public HTTP(S) VPC endpoint: ${bad}`)
     }
   }
 
@@ -256,8 +275,27 @@ export function apply(ctx: Context, config: Config): void {
     return undefined
   }
 
+  const resolveAmbientVpcFields = async () => {
+    const qodercnMain = resolved.vpcEndpoint?.trim() || (await resolveSecret(ctx, 'QODERCN_VPC_ENDPOINT'))?.trim() || readAmbientEnv('QODERCN_VPC_ENDPOINT')
+    const qodercnApi = resolved.vpcApiEndpoint?.trim() || (await resolveSecret(ctx, 'QODERCN_VPC_API_ENDPOINT'))?.trim() || readAmbientEnv('QODERCN_VPC_API_ENDPOINT')
+    const qodercnOpenapi = resolved.vpcOpenapiEndpoint?.trim() || (await resolveSecret(ctx, 'QODERCN_VPC_OPENAPI_ENDPOINT'))?.trim() || readAmbientEnv('QODERCN_VPC_OPENAPI_ENDPOINT')
+    if (qodercnMain || qodercnApi || qodercnOpenapi) {
+      return {
+        vpc_endpoint: qodercnMain,
+        vpc_api_endpoint: qodercnApi,
+        vpc_openapi_endpoint: qodercnOpenapi,
+      }
+    }
+    const legacyVpc = (await resolveSecret(ctx, 'VPC_ENDPOINT'))?.trim() || readAmbientEnv('VPC_ENDPOINT')
+    return {
+      vpc_endpoint: legacyVpc,
+      vpc_api_endpoint: undefined,
+      vpc_openapi_endpoint: undefined,
+    }
+  }
+
   const resolveHostAuth = async (): Promise<HostResolvedAuth | null> => {
-    const ambientVpc = resolved.vpcEndpoint?.trim() || (await resolveSecret(ctx, 'VPC_ENDPOINT'))?.trim() || readAmbientEnv('VPC_ENDPOINT')
+    const vpcFields = await resolveAmbientVpcFields()
     const ambientBase = resolved.baseURL || (await resolveSecret(ctx, 'QCA_BASE_URL'))?.trim() || (await resolveSecret(ctx, 'QODER_API_URL'))?.trim() || readAmbientEnv('QCA_BASE_URL') || readAmbientEnv('QODER_API_URL')
     if (resolved.token && resolved.token.trim().length > 0) {
       const tok = resolved.token.trim()
@@ -265,7 +303,7 @@ export function apply(ctx: Context, config: Config): void {
         token: tok,
         kind: tok.startsWith('sk-') ? 'sa_key' : 'pat',
         base_url: ambientBase,
-        vpc_endpoint: ambientVpc,
+        ...vpcFields,
         source: 'dsh-config',
         priority: 'config',
       }
@@ -276,7 +314,7 @@ export function apply(ctx: Context, config: Config): void {
         token: saKey.trim(),
         kind: 'sa_key',
         base_url: ambientBase,
-        vpc_endpoint: ambientVpc,
+        ...vpcFields,
         source: `dsh (${resolved.saKeyEnv})`,
         priority: 'env',
       }
@@ -287,7 +325,7 @@ export function apply(ctx: Context, config: Config): void {
         token: pat.trim(),
         kind: pat.trim().startsWith('sk-') ? 'sa_key' : 'pat',
         base_url: ambientBase,
-        vpc_endpoint: ambientVpc,
+        ...vpcFields,
         source: `dsh (${resolved.tokenEnv})`,
         priority: 'env',
       }
@@ -301,7 +339,19 @@ export function apply(ctx: Context, config: Config): void {
     pluginRoot: resolved.pluginRoot,
     resolveHostAuth,
     configuredBaseURL: () => resolved.baseURL,
-    configuredVpcEndpoint: () => resolved.vpcEndpoint?.trim() || readAmbientEnv('VPC_ENDPOINT'),
+    configuredVpcEndpoint: () => {
+      const main = resolved.vpcEndpoint?.trim() || readAmbientEnv('QODERCN_VPC_ENDPOINT')
+      if (main) return main
+      const hasCnSibling = Boolean(
+        resolved.vpcApiEndpoint?.trim() ||
+        resolved.vpcOpenapiEndpoint?.trim() ||
+        readAmbientEnv('QODERCN_VPC_API_ENDPOINT') ||
+        readAmbientEnv('QODERCN_VPC_OPENAPI_ENDPOINT'),
+      )
+      return hasCnSibling ? undefined : readAmbientEnv('VPC_ENDPOINT')
+    },
+    configuredVpcApiEndpoint: () => resolved.vpcApiEndpoint?.trim() || readAmbientEnv('QODERCN_VPC_API_ENDPOINT'),
+    configuredVpcOpenapiEndpoint: () => resolved.vpcOpenapiEndpoint?.trim() || readAmbientEnv('QODERCN_VPC_OPENAPI_ENDPOINT'),
     configuredRegion: () => resolved.region,
     configuredEnv: () => resolved.gatewayEnv,
     defaultModel: () => resolved.model,

@@ -30,7 +30,18 @@ import {
   type ToolDefinition,
 } from '@deepseek-ai/dsh-tools'
 import * as plugin from '../src/index.ts'
-import { detectVpcConfig, parseEndpointUrl, parseVpcEndpoint } from '../src/vpc-endpoint.ts'
+import {
+  deriveCnVpcApiHost,
+  deriveCnVpcOpenapiHost,
+  detectVpcConfig,
+  isOfficialVpcDomainHost,
+  isPublicSaasHost,
+  parseEndpointUrl,
+  parseVpcConfig,
+  parseVpcEndpoint,
+  vpcMatchesUrl,
+  vpcMetaFromUrl,
+} from '../src/vpc-endpoint.ts'
 import { startMockVideoGateway, type MockVideoGateway } from './mock-video-server.ts'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -750,7 +761,8 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
       },
       {
         QODER_PAT: 'pt-vpc-tenant-token',
-        VPC_ENDPOINT: 'https://acme-corp.vpc.qoder.com.cn',
+        QODERCN_VPC_ENDPOINT: 'https://demo.vpc.qoder.com.cn',
+        QODERCN_VPC_OPENAPI_ENDPOINT: 'https://demo-openapi.vpc.qoder.com.cn',
         QCA_BASE_URL: 'https://api.qoder.com/api/v1/cloud',
       },
     )
@@ -764,12 +776,16 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
       const authJson = await authRes.json() as any
       const authVal = authJson.structuredContent.value
       assert.equal(authVal.region, 'vpc')
+      assert.equal(authVal.vpc_region, 'cn')
       assert.equal(authVal.is_vpc, true)
-      assert.equal(authVal.profile_key, 'vpc:acme-corp.vpc.qoder.com.cn')
+      assert.equal(authVal.profile_key, 'vpc:demo.vpc.qoder.com.cn')
+      assert.equal(authVal.vpc_endpoint, 'https://demo.vpc.qoder.com.cn')
+      assert.equal(authVal.vpc_api_endpoint, 'https://demo-api.vpc.qoder.com.cn')
+      assert.equal(authVal.vpc_openapi_endpoint, 'https://demo-openapi.vpc.qoder.com.cn')
       assert.equal(
         authVal.base_url,
-        'https://api.acme-corp.vpc.qoder.com.cn/api/v1/cloud',
-        'VPC_ENDPOINT must take fail-closed precedence over conflicting public SaaS env URLs',
+        'https://demo-api.vpc.qoder.com.cn/api/v1/cloud',
+        'QODERCN_VPC_ENDPOINT + QODERCN_VPC_OPENAPI_ENDPOINT must derive <tenant>-api.<suffix>/api/v1/cloud and ignore conflicting public SaaS env URLs',
       )
     } finally {
       await vpcHarness.stop()
@@ -790,9 +806,55 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
     assert.equal(explicitOpenapi.primaryBaseUrl, 'https://openapi.tenant.example/api/v1/cloud')
     assert.equal(explicitOpenapi.profileKey, 'vpc:tenant.example')
 
-    // Non-empty invalid VPC_ENDPOINT (such as a public SaaS URL or non-HTTP scheme) must fail closed
-    assert.throws(() => detectVpcConfig('https://api.qoder.com', {}), /VPC_ENDPOINT/u)
-    assert.throws(() => detectVpcConfig('ftp://tenant.vpc.qoder.com.cn', {}), /VPC_ENDPOINT/u)
+    // v0.6.9 CN-only official VPC domain suffixes & hyphenated `-api` / `-openapi` sibling derivation
+    assert.equal(isOfficialVpcDomainHost('demo.vpc.qoder.com.cn'), true)
+    assert.equal(isOfficialVpcDomainHost('demo-openapi.vpc.qoder.com.cn'), true)
+    assert.equal(isOfficialVpcDomainHost('demo.vpc.qoder.cn'), true)
+    assert.equal(isOfficialVpcDomainHost('demo.vpc.qoder.com'), false)
+    assert.equal(isPublicSaasHost('demo.vpc.qoder.com'), true)
+    assert.equal(parseVpcEndpoint('https://demo.vpc.qoder.com'), null)
+    assert.equal(deriveCnVpcApiHost('demo.vpc.qoder.com.cn'), 'demo-api.vpc.qoder.com.cn')
+    assert.equal(deriveCnVpcOpenapiHost('demo.vpc.qoder.com.cn'), 'demo-openapi.vpc.qoder.com.cn')
+
+    const dualCnVpc = parseVpcConfig({
+      vpcEndpoint: 'https://demo.vpc.qoder.com.cn',
+      vpcOpenapiEndpoint: 'https://demo-openapi.vpc.qoder.com.cn',
+      source: 'env',
+    })!
+    assert.ok(dualCnVpc)
+    assert.equal(dualCnVpc.region, 'cn')
+    assert.equal(dualCnVpc.profileKey, 'vpc:demo.vpc.qoder.com.cn')
+    assert.equal(dualCnVpc.primaryBaseUrl, 'https://demo-api.vpc.qoder.com.cn/api/v1/cloud')
+    assert.equal(dualCnVpc.openapiUrl, 'https://demo-openapi.vpc.qoder.com.cn')
+    assert.equal(vpcMatchesUrl(dualCnVpc, 'https://demo-api.vpc.qoder.com.cn/api/v1/cloud'), true)
+    assert.equal(vpcMatchesUrl(dualCnVpc, 'https://demo-openapi.vpc.qoder.com.cn/api/v1/cloud'), true)
+    assert.equal(vpcMatchesUrl(dualCnVpc, 'https://demo.vpc.qoder.com.cn/api/v1/cloud'), true)
+    assert.equal(vpcMatchesUrl(dualCnVpc, 'https://api.qoder.com.cn/api/v1/cloud'), false)
+    assert.equal(vpcMetaFromUrl('https://demo-api.vpc.qoder.com.cn/api/v1/cloud')?.profileKey, 'vpc:demo.vpc.qoder.com.cn')
+    assert.equal(vpcMetaFromUrl('https://demo-api.vpc.qoder.com.cn/api/v1/cloud')?.openapiUrl, 'https://demo-openapi.vpc.qoder.com.cn')
+
+    // Explicit `QODERCN_VPC_API_ENDPOINT` overrides derived `<tenant>-api` while keeping `openapiUrl` on `-openapi`
+    const explicitCnApi = parseVpcConfig({
+      vpcEndpoint: 'https://demo.vpc.qoder.com.cn',
+      vpcApiEndpoint: 'https://custom-gw.demo.vpc.qoder.com.cn',
+      vpcOpenapiEndpoint: 'https://demo-openapi.vpc.qoder.com.cn',
+      source: 'env',
+    })!
+    assert.equal(explicitCnApi.primaryBaseUrl, 'https://custom-gw.demo.vpc.qoder.com.cn/api/v1/cloud')
+    assert.equal(explicitCnApi.openapiUrl, 'https://demo-openapi.vpc.qoder.com.cn')
+
+    // Non-empty invalid VPC endpoints (including non-CN `*.vpc.qoder.com`, public SaaS URL, or non-HTTP scheme) must fail closed
+    assert.throws(() => detectVpcConfig('https://api.qoder.com', {}), /QODERCN_VPC_ENDPOINT/u)
+    assert.throws(() => detectVpcConfig('https://demo.vpc.qoder.com', {}), /QODERCN_VPC_ENDPOINT/u)
+    assert.throws(() => detectVpcConfig('ftp://tenant.vpc.qoder.com.cn', {}), /QODERCN_VPC_ENDPOINT/u)
+    assert.throws(
+      () =>
+        detectVpcConfig('', {
+          QODERCN_VPC_ENDPOINT: 'https://demo.vpc.qoder.com.cn',
+          QODERCN_VPC_OPENAPI_ENDPOINT: 'https://api.qoder.com.cn',
+        }),
+      /QODERCN_VPC_OPENAPI_ENDPOINT/u,
+    )
     await assert.rejects(
       () => bootHarness({ vpcEndpoint: 'https://api.qoder.com', homeDir: join(tmpRoot, 'bad-vpc-cfg'), pluginRoot: REPO_ROOT }),
       /vpcEndpoint is not a valid non-public HTTP\(S\) VPC endpoint/u,
