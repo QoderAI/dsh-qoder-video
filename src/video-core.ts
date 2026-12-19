@@ -2,12 +2,13 @@
 /**
  * Qoder Video Core Orchestration Engine for DeepSeek Harness (`dsh-qoder-video`).
  *
- * Synced with `qoder-video-plugin` v0.6.8 into an isolated, zero-dependency,
+ * Synced with `qoder-video-plugin` v0.6.9 into an isolated, zero-dependency,
  * multi-instance factory tailored for DeepSeek Harness:
  *   - First-class DSH credential resolution (`ctx.credentials`, `~/.dsh/.env`,
  *     plugin config, plus live Studio UI `~/.qoder-video/credentials.json`)
- *   - VPC / custom enterprise endpoint routing (`VPC_ENDPOINT`) with fail-closed
- *     gateway precedence and SHA-256 domain-slug state isolation
+ *   - CN VPC / custom enterprise endpoint routing (`QODERCN_VPC_ENDPOINT`,
+ *     `QODERCN_VPC_API_ENDPOINT`, `QODERCN_VPC_OPENAPI_ENDPOINT`) with fail-closed
+ *     `<tenant>-api` / `<tenant>-openapi` gateway derivation and SHA-256 domain-slug state isolation
  *   - Same-origin DSH `ctx.connection.fetch` HTTP 206 Partial Content Range
  *     media streaming with automatic 401/403 presigned-URL refresh, scope-bound
  *     HMAC verification, ETag `If-Range` resumable downloads, and non-clobbering saves
@@ -24,6 +25,8 @@ export interface HostResolvedAuth {
   readonly kind: 'pat' | 'sa_key'
   readonly base_url?: string | undefined
   readonly vpc_endpoint?: string | undefined
+  readonly vpc_api_endpoint?: string | undefined
+  readonly vpc_openapi_endpoint?: string | undefined
   readonly source?: string | undefined
   readonly priority?: 'config' | 'env' | undefined
 }
@@ -35,6 +38,8 @@ export interface VideoCoreOptions {
   readonly resolveHostAuth?: (() => Promise<HostResolvedAuth | null>) | undefined
   readonly configuredBaseURL?: (() => string | undefined) | undefined
   readonly configuredVpcEndpoint?: (() => string | undefined) | undefined
+  readonly configuredVpcApiEndpoint?: (() => string | undefined) | undefined
+  readonly configuredVpcOpenapiEndpoint?: (() => string | undefined) | undefined
   readonly configuredRegion?: (() => 'global' | 'cn' | 'auto' | undefined) | undefined
   readonly configuredEnv?: (() => 'prod' | 'test' | undefined) | undefined
   readonly defaultModel?: (() => string | undefined) | undefined
@@ -103,8 +108,12 @@ export interface VideoAuthStatus {
   readonly configured: boolean
   readonly demo: boolean
   readonly region: 'global' | 'cn' | 'vpc'
+  readonly vpc_region?: 'cn' | undefined
   readonly is_vpc?: boolean | undefined
   readonly vpc_domain?: string | undefined
+  readonly vpc_endpoint?: string | undefined
+  readonly vpc_api_endpoint?: string | undefined
+  readonly vpc_openapi_endpoint?: string | undefined
   readonly region_domain: string
   readonly region_label: string
   readonly env: 'prod' | 'test'
@@ -175,6 +184,7 @@ import {
   isPublicSaasHost,
   parseEndpointUrl,
   profileStorageSlug,
+  vpcMatchesUrl,
   vpcMetaFromUrl
 } from "./vpc-endpoint.ts";
 
@@ -458,6 +468,8 @@ function writePrivateJson(targetPath, value) {
 function profileKeyFromBaseUrl(baseUrl, info = effectiveHostInfo()) {
   const u = String(baseUrl || "").trim();
   if (!u) return activeEnvProfileKey(info);
+  const activeVpc = activeVpcConfig();
+  if (activeVpc && vpcMatchesUrl(activeVpc, u)) return activeVpc.profileKey;
   const vpcMeta = vpcMetaFromUrl(u);
   if (vpcMeta) return vpcMeta.profileKey;
   const reg = isCnUrl(u) ? "cn" : "global";
@@ -696,21 +708,31 @@ function currentPinnedGateway() {
   return "";
 }
 
-function getExplicitVpcRaw() {
-  return String(
+function getExplicitVpcInputs() {
+  const vpcEndpoint = String(
     options.configuredVpcEndpoint?.() ||
     HOST_AUTH_CACHE?.vpc_endpoint ||
-    process.env.VPC_ENDPOINT ||
     ""
   ).trim();
+  const vpcApiEndpoint = String(
+    options.configuredVpcApiEndpoint?.() ||
+    HOST_AUTH_CACHE?.vpc_api_endpoint ||
+    ""
+  ).trim();
+  const vpcOpenapiEndpoint = String(
+    options.configuredVpcOpenapiEndpoint?.() ||
+    HOST_AUTH_CACHE?.vpc_openapi_endpoint ||
+    ""
+  ).trim();
+  return { vpcEndpoint, vpcApiEndpoint, vpcOpenapiEndpoint };
 }
 
 function activeVpcConfig() {
   try {
-    return detectVpcConfig(getExplicitVpcRaw(), process.env);
+    return detectVpcConfig(getExplicitVpcInputs(), process.env);
   } catch (err) {
     if (err instanceof AppError) throw err;
-    throw new AppError(err?.code || "video/bad-vpc", err?.message || "无效的 VPC_ENDPOINT 配置");
+    throw new AppError(err?.code || "video/bad-vpc", err?.message || "无效的专有版 VPC 端点配置");
   }
 }
 
@@ -718,11 +740,10 @@ function validateBaseUrlForActiveVpc(rawUrl, vpc = activeVpcConfig(), label = "�
   if (!vpc) return;
   const cand = String(rawUrl || "").trim();
   if (!cand) return;
-  const candVpc = vpcMetaFromUrl(cand);
-  if (!candVpc || candVpc.profileKey !== vpc.profileKey) {
+  if (!vpcMatchesUrl(vpc, cand)) {
     throw new AppError(
       "video/vpc-mismatch",
-      `当前已启用专有版 VPC_ENDPOINT（${vpc.domainWithPort}），禁止使用指向其他网关的${label}（${cand}）`
+      `当前已启用专有版 VPC（${vpc.domainWithPort}），禁止使用指向其他网关的${label}（${cand}）`
     );
   }
 }
@@ -741,11 +762,11 @@ function isCnUrl(url = "") {
 }
 
 function detectHostRegion() {
+  // VPC deployments exist only in CN edition
+  if (activeVpcConfig()) return "cn";
   const explicitRegion = String(options.configuredRegion?.() || process.env.QODER_REGION || "").trim().toLowerCase();
   if (explicitRegion === "cn" || explicitRegion === "china") return "cn";
   if (explicitRegion === "global" || explicitRegion === "intl" || explicitRegion === "us") return "global";
-  const vpcHost = activeVpcConfig()?.hostname || "";
-  if (vpcHost.endsWith(".cn")) return "cn";
   const cfgUrl = String(options.configuredBaseURL?.() || HOST_AUTH_CACHE?.base_url || process.env.QCA_BASE_URL || process.env.QODER_API_URL || "");
   if (cfgUrl && isCnUrl(cfgUrl)) return "cn";
   return "global";
@@ -818,6 +839,8 @@ function resolveEffectiveBaseUrl(candidateUrl) {
 
 function openapiFor(baseUrl) {
   const u = String(baseUrl || "");
+  const activeVpc = activeVpcConfig();
+  if (activeVpc && (!u || vpcMatchesUrl(activeVpc, u))) return activeVpc.openapiUrl;
   const vpcMeta = vpcMetaFromUrl(u);
   if (vpcMeta) return vpcMeta.openapiUrl;
   try {
@@ -832,8 +855,7 @@ function matchesActiveEnv(baseUrl) {
   const u = String(baseUrl || "");
   const vpc = activeVpcConfig();
   if (vpc) {
-    const candVpc = vpcMetaFromUrl(u);
-    return Boolean(candVpc && candVpc.profileKey === vpc.profileKey);
+    return vpcMatchesUrl(vpc, u);
   }
   if (vpcMetaFromUrl(u)) return false;
   const isTestUrl = /\btest[-.]/iu.test(u);
@@ -3562,7 +3584,8 @@ async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = 
   } catch (err) {
     if (signal.aborted) throw new AppError("video/timeout", "查询云端会话超时，请稍后重试");
     if (isNotFoundError(err)) {
-      const vpcMeta = vpcMetaFromUrl(scope.base_url);
+      const activeVpc = activeVpcConfig();
+      const vpcMeta = (activeVpc && vpcMatchesUrl(activeVpc, scope.base_url)) ? activeVpc : vpcMetaFromUrl(scope.base_url);
       const regionName = vpcMeta
         ? `VPC · ${vpcMeta.domainWithPort}`
         : (isCnUrl(scope.base_url) ? "国内版 qoder.cn" : "国际版 qoder.com");
@@ -4813,13 +4836,20 @@ const demo = (() => {
 /* ------------------------------------------------------------------ */
 
 function regionMeta(_info = null, locale = detectHostLocale(), baseUrl = "") {
-  const vpc = (baseUrl ? vpcMetaFromUrl(baseUrl) : null) || activeVpcConfig();
+  const activeVpc = activeVpcConfig();
+  const vpc = (activeVpc && (!baseUrl || vpcMatchesUrl(activeVpc, baseUrl)))
+    ? activeVpc
+    : ((baseUrl ? vpcMetaFromUrl(baseUrl) : null) || activeVpc);
   if (vpc) {
     const vpcDomain = vpc.domainWithPort;
     return {
       region: "vpc",
+      vpc_region: "cn",
       is_vpc: true,
       vpc_domain: vpcDomain,
+      vpc_endpoint: vpc.vpcEndpoint || "",
+      vpc_api_endpoint: vpc.vpcApiEndpoint || "",
+      vpc_openapi_endpoint: vpc.vpcOpenapiEndpoint || vpc.openapiUrl || "",
       region_domain: vpcDomain,
       region_label: `VPC · ${vpcDomain}`,
       env: "prod",
