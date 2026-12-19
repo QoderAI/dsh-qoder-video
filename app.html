@@ -5942,8 +5942,14 @@ var sp = b.spec || {};
     function onTimeUpdate() {
       var curTime = Number(vidEl.currentTime) || 0;
       if (curTime > stallRefTime + 0.05) {
-        if (Number(vidEl.readyState) >= 3) disarmPlaybackStall();
-        else if (playbackWaiting) armPlaybackStallTimer();
+        if (Number(vidEl.readyState) >= 3) {
+          recovered = true;
+          vidEl.dataset.fallbackTries = "0";
+          clearStreamFailBanner();
+          disarmPlaybackStall();
+        } else if (playbackWaiting) {
+          armPlaybackStallTimer();
+        }
       }
     }
     function swapSourcePreservingPosition(nextUrl) {
@@ -7860,9 +7866,15 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     var sid = S.current;
     var workspace = S.workspaceSeq;
     var curJob = currentJob();
-    var recovering = curJob && (curJob.status === "failed" || curJob.status === "cancelled");
+    var hasDeliveredVideo = Boolean(curJob && Array.isArray(curJob.artifacts) && curJob.artifacts.some(function (a) {
+      return a && (a.kind === "video" || /\.(mp4|mov|webm)$/i.test(a.filename || ""));
+    }));
+    var canQuickResume = Boolean(curJob && (curJob.status === "failed" || curJob.status === "cancelled"));
+    var recovering = Boolean(quickResume
+      ? canQuickResume
+      : (curJob && (curJob.status === "failed" || (curJob.status === "cancelled" && !hasDeliveredVideo))));
     if (S.sending || S.retrying || S.stopping || (curJob && (curJob.terminated || curJob.cancel_pending))) return;
-    if (quickResume && (!recovering || quickResume.session_id !== sid)) return;
+    if (quickResume && (!canQuickResume || quickResume.session_id !== sid)) return;
     var draft = $("draft").value;
     var text = quickResume ? L4("继续原工程，复用可用镜头，仅补齐缺失或失败的部分并交付成片。",
           "Continue this project. Reuse valid shots, replace only missing or failed shots and deliver the final video.",
@@ -8228,16 +8240,21 @@ $("sendBtn").onclick = function () { submit(false); };
   })();
 
   async function startDownload(sessionId, fileId, forceRetry) {
+    var workspace = S.workspaceSeq;
     try {
       var args = { session_id: sessionId, background: true };
       if (fileId) args.file_id = fileId;
       if (forceRetry) args.force_retry = true;
       var out = await callTool("video_download", args);
+      if (workspace !== S.workspaceSeq) return;
       if (out && out.job) upsertJob(out.job);
       if (S.current !== sessionId) return;
       renderAll(true);
       if (isDownloading(currentJob())) schedulePoll(sessionId, 1400, true);
-    } catch (err) { showErr(err.message); }
+    } catch (err) {
+      if (workspace !== S.workspaceSeq) return;
+      showErr(err.message);
+    }
   }
 
   /* ---------- 左右分栏拖拽调节 ---------- */

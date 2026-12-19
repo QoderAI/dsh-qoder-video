@@ -173,7 +173,7 @@ export async function proxyMediaFetch(req, getUrl, mime) {
           streamCtrl.enqueue(value)
         } catch (err) {
           if (req.signal) req.signal.removeEventListener('abort', onReqAbort)
-          if (controller.signal.aborted || isIgnorableStreamAbortError(err)) {
+          if (req.signal?.aborted) {
             try { streamCtrl.close() } catch { /* ignore */ }
             return
           }

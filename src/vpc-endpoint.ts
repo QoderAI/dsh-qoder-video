@@ -73,6 +73,10 @@ export function isPublicSaasHost(hostname = '') {
 export function parseEndpointUrl(raw = '') {
   const trimmed = String(raw || '').trim()
   if (!trimmed || /[\s\x00-\x1f@#?]/u.test(trimmed)) return null
+  // Reject explicit non-HTTP(S) URI schemes (e.g. ftp://, ws://, file:, mailto:) while allowing host:port inputs.
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(?:\/|$))/u.test(trimmed) && !/^https?:\/\//iu.test(trimmed)) {
+    return null
+  }
   let candidate = trimmed
   if (!/^https?:\/\//iu.test(candidate)) {
     const hostPart = candidate.split('/')[0].replace(/:\d+$/u, '')
@@ -139,6 +143,8 @@ export function parseVpcEndpoint(raw = '', { source = 'env' } = {}) {
   } else {
     if (hasCustomPath) {
       pushCandidate(`${parsed.protocol}//${parsed.hostname}${parsed.port}${parsed.pathname}/api/v1/cloud`)
+    } else if (parsed.hostname.startsWith('api.') || parsed.hostname.startsWith('openapi.')) {
+      pushCandidate(`${parsed.protocol}//${parsed.hostname}${parsed.port}/api/v1/cloud`)
     }
     if (!baseDomain.startsWith('api.')) {
       pushCandidate(`${parsed.protocol}//api.${baseDomain}${parsed.port}/api/v1/cloud`)
@@ -175,13 +181,26 @@ export function parseVpcEndpoint(raw = '', { source = 'env' } = {}) {
   }
 }
 
+export class VpcConfigError extends Error {
+  constructor(rawVpc, message) {
+    super(
+      message ||
+        `无效的 VPC_ENDPOINT 配置：${rawVpc}（专有版 VPC_ENDPOINT 必须是合法的非公网 HTTP/HTTPS 接入地址，已阻止回退至公网网关）`,
+    )
+    this.name = 'VpcConfigError'
+    this.code = 'video/bad-vpc'
+    this.rawVpc = rawVpc
+  }
+}
+
 export function detectVpcConfig(explicitVpc = '', env = process.env) {
   const rawVpc = String(explicitVpc || env?.VPC_ENDPOINT || '').trim()
-  if (rawVpc) {
-    const parsed = parseVpcEndpoint(rawVpc, { source: 'env' })
-    if (parsed) return parsed
+  if (!rawVpc) return null
+  const parsed = parseVpcEndpoint(rawVpc, { source: 'env' })
+  if (!parsed) {
+    throw new VpcConfigError(rawVpc)
   }
-  return null
+  return parsed
 }
 
 export function vpcMetaFromUrl(rawUrl = '') {

@@ -80,6 +80,7 @@ import {
   type VideoJobView,
   type VideoStageView,
 } from './video-core.ts'
+import { parseVpcEndpoint } from './vpc-endpoint.ts'
 
 export {
   API_BASE_PATH,
@@ -236,6 +237,12 @@ export function apply(ctx: Context, config: Config): void {
       new URL(resolved.baseURL)
     } catch {
       throw new Error(`qoder-video: baseURL is not a valid URL: ${resolved.baseURL}`)
+    }
+  }
+
+  if (resolved.vpcEndpoint !== undefined && resolved.vpcEndpoint.trim().length > 0) {
+    if (!parseVpcEndpoint(resolved.vpcEndpoint.trim())) {
+      throw new Error(`qoder-video: vpcEndpoint is not a valid non-public HTTP(S) VPC endpoint: ${resolved.vpcEndpoint}`)
     }
   }
 

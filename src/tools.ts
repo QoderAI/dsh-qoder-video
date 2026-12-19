@@ -270,6 +270,7 @@ async function waitForCompletionAndDownload(
     readonly maxWaitMs: number
     readonly outputDir?: string | undefined
     readonly autoDownload: boolean
+    readonly allowAutoResume: boolean
     readonly signal: AbortSignal
   },
 ) {
@@ -283,7 +284,7 @@ async function waitForCompletionAndDownload(
     await abortableSleep(Math.min(opts.pollIntervalMs, remaining), opts.signal)
     const polled = await core.invokeTool<VideoJobView>('video_status', {
       session_id: job.session_id,
-      allow_auto_resume: true,
+      allow_auto_resume: opts.allowAutoResume,
     })
     job = polled.value
     text = polled.text
@@ -457,6 +458,7 @@ export function createQoderVideoTools(
           maxWaitMs: 20 * 60_000,
           outputDir: resolveSessionTargetDir(typed.output_dir as string | undefined, cwd),
           autoDownload: true,
+          allowAutoResume: true,
           signal: exec.signal,
         })
       }
@@ -501,18 +503,22 @@ export function createQoderVideoTools(
       const waitSec = typeof typed.wait_seconds === 'number' && Number.isFinite(typed.wait_seconds)
         ? Math.min(600, Math.max(0, Math.floor(typed.wait_seconds)))
         : 0
+      const effectiveAutoResume = typed.allow_auto_resume !== undefined
+        ? typed.allow_auto_resume
+        : waitSec > 0
       const { value, text } = await core.invokeTool<VideoJobView>('video_status', {
         session_id: typed.session_id,
         ...(typed.prefer_cache !== undefined ? { prefer_cache: typed.prefer_cache } : {}),
-        ...(typed.allow_auto_resume !== undefined
-          ? { allow_auto_resume: typed.allow_auto_resume }
-          : (waitSec > 0 ? { allow_auto_resume: true } : {})),
+        ...(typed.allow_auto_resume !== undefined || waitSec > 0
+          ? { allow_auto_resume: effectiveAutoResume }
+          : {}),
       })
       if (waitSec > 0 && value.status === 'running' && exec?.signal) {
         return waitForCompletionAndDownload(core, value, text, {
           pollIntervalMs: Math.min(defaultPollMs, Math.max(1_000, waitSec * 1_000)),
           maxWaitMs: waitSec * 1_000,
           autoDownload: false,
+          allowAutoResume: effectiveAutoResume,
           signal: exec.signal,
         })
       }
@@ -618,6 +624,7 @@ export function createQoderVideoTools(
           maxWaitMs: 20 * 60_000,
           outputDir: resolveSessionTargetDir(typed.output_dir as string | undefined, cwd),
           autoDownload: true,
+          allowAutoResume: true,
           signal: exec.signal,
         })
       }

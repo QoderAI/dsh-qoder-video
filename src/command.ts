@@ -226,7 +226,7 @@ export function qoderVideoCommand(core: VideoCoreInstance): CommandDefinition {
 
           case 'download': {
             const sessionId = rest[0]?.trim()
-            if (!sessionId) {
+            if (!sessionId || sessionId.startsWith('-')) {
               return { kind: 'error', text: `Missing <session_id>.\n${USAGE}` }
             }
             let dir: string | undefined
@@ -237,8 +237,15 @@ export function qoderVideoCommand(core: VideoCoreInstance): CommandDefinition {
               const tok = tail[i]!
               if (tok === '--retry' || tok === '--force') {
                 forceRetry = true
-              } else if (tok === '--file' && tail[i + 1]) {
-                fileId = tail[++i]!.trim()
+              } else if (tok === '--file') {
+                const next = tail[i + 1]?.trim()
+                if (!next || next.startsWith('-')) {
+                  return { kind: 'error', text: `Missing <file_id> after --file.\n${USAGE}` }
+                }
+                fileId = next
+                i += 1
+              } else if (tok.startsWith('-')) {
+                return { kind: 'error', text: `Unknown option: ${tok}\n${USAGE}` }
               } else if (!dir) {
                 dir = tok.trim()
               }
