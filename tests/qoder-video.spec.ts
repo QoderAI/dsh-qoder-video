@@ -368,6 +368,133 @@ describe('dsh-qoder-video offline Demo Mode', () => {
   })
 })
 
+describe('Director selection across Studio RPC, DSH tools and slash commands', () => {
+  async function setup(t: import('node:test').TestContext, model?: string) {
+    const homeDir = mkdtempSync(join(tmpdir(), 'dsh-director-'))
+    const gateway = await startMockVideoGateway()
+    const harness = await bootHarness({
+      baseURL: gateway.baseURL, homeDir, pluginRoot: REPO_ROOT, ...(model ? { model } : {}),
+    }, { QODER_PAT: gateway.token })
+    t.after(async () => {
+      await harness.stop()
+      await gateway.close()
+      rmSync(homeDir, { recursive: true, force: true })
+    })
+    const route = harness.connection.routes.get('/api/qoder-video/rpc')!
+    const rpc = async (name: string, args: Record<string, unknown> = {}) => {
+      const response = await route.fetch(new Request('http://localhost/api/qoder-video/rpc', {
+        method: 'POST', body: JSON.stringify({ name, arguments: { locale: 'en', ...args } }),
+      }))
+      return await response.json() as any
+    }
+    const command = (rawInput: string) => harness.commands.registered.get('qoder-video')!
+      .handler({ rawInput, signal: AbortSignal.timeout(15_000) } as any) as any
+    return { gateway, rpc, command, exec: harness.execTool }
+  }
+
+  it('resolves an omitted model at send time and checks old sessions before cancellation', async t => {
+    const { gateway, rpc, exec, command } = await setup(t, 'stale-config')
+    const writes: string[] = []
+    let catalog: unknown = { data: [{ id: 'initial' }] }
+    gateway.intercept = (method, path) => {
+      if (method !== 'GET') writes.push(path)
+      if (path === '/models') return { status: 200, body: catalog }
+    }
+    assert.equal((await rpc('open_video_studio')).structuredContent.value.default_model, 'initial')
+    catalog = { models: [{ id: 'disabled', is_enabled: false }, { id: 'other' }, { id: 'current' }], default_model: 'current' }
+    const job = await exec('video_create', { prompt: 'hi' })
+    assert.equal(gateway.agents[0]?.model, 'current')
+    writes.length = 0
+    catalog = { data: [{ id: 'other' }] }
+    await assert.rejects(exec('video_revise', { session_id: job.sessionId, instruction: 'hi', interrupt: true }), /current/)
+    assert.deepEqual(writes, [])
+    const retry = await command(`revise ${job.sessionId} --model other hi`)
+    assert.equal(retry.kind, 'success')
+    assert.equal(gateway.sessions.get(job.sessionId)?.agentPatch?.model, 'other')
+  })
+
+  it('requires a choice for an older session with no known director before interrupting it', async t => {
+    const { gateway, rpc } = await setup(t)
+    const writes: string[] = []
+    gateway.intercept = (method, path) => {
+      if (method !== 'GET') writes.push(path)
+      if (path === '/sessions/legacy') return { status: 200, body: { id: 'legacy', status: writes.length ? 'idle' : 'running' } }
+    }
+    const response = await rpc('video_revise', { session_id: 'legacy', instruction: 'hi', interrupt: true })
+    assert.deepEqual(writes, [])
+    assert.equal(response.structuredContent.error.code, 'video/director-required')
+  })
+
+  it('only keeps drafts when saving credentials for the same connection', async t => {
+    const { gateway, rpc } = await setup(t)
+    const other = await startMockVideoGateway('pt-another-test-account')
+    t.after(() => other.close())
+    const save = async (target: typeof gateway) =>
+      (await rpc('video_auth', { token: target.token, base_url: target.baseURL })).structuredContent.value
+    assert.equal((await save(gateway)).same_connection, true)
+    assert.ok(!(await save(other)).same_connection)
+  })
+
+  it('blocks stale directors, empty catalogs and outages before provisioning', async t => {
+    const { gateway, rpc, command } = await setup(t)
+    let status = 200
+    let data = [{ id: 'old', is_enabled: false }, { id: 'available', is_enabled: true }]
+    gateway.intercept = (_, path) => path === '/models' ? { status, body: { data, message: 'private diagnostic' } } : undefined
+    const send = (model?: string) => rpc('video_create', { prompt: 'hi', model })
+    assert.equal((await send('old')).structuredContent.error.code, 'video/director-disabled')
+    const result = await command('create --model missing hi')
+    assert.equal(result.kind, 'error')
+    assert.match(result.text, /missing/)
+    data = []
+    assert.equal((await send()).structuredContent.error.code, 'video/no-directors')
+    status = 503
+    const failure = await send()
+    assert.equal(failure.structuredContent.error.code, 'video/director-catalog')
+    assert.doesNotMatch(JSON.stringify(failure), /private diagnostic|HTTP 503/)
+    assert.equal(gateway.agents.length + gateway.environments.length + gateway.sessions.size, 0)
+  })
+
+  it('handles a rejection after preflight and retries once with the same brief and video model', async t => {
+    const { gateway, rpc } = await setup(t, 'chosen')
+    const draft = { prompt: 'hi', video_model: 'video_happywan_prime' }
+    const message = "Field 'model' must reference an available model."
+    gateway.intercept = (method, path) => {
+      if (path === '/models') return { status: 200, body: { data: [{ id: 'next' }, { id: 'chosen' }] } }
+      if (path === '/agents' && method === 'POST') return { status: 400, body: { error: { type: 'invalid_request_error', message } } }
+    }
+    const rejected = await rpc('video_create', draft)
+    assert.equal(rejected.structuredContent.error.recovery, 'director')
+    assert.equal(rejected.structuredContent.error.modelId, 'chosen')
+    assert.doesNotMatch(JSON.stringify(rejected), /must reference|HTTP|Credits|HappyWan/)
+    assert.equal(gateway.sessions.size, 0)
+    gateway.intercept = (_, path) => path === '/models' ? { status: 200, body: { data: [{ id: 'next' }] } } : undefined
+    const job = (await rpc('video_create', { ...draft, model: 'next' })).structuredContent.value
+    assert.equal(job.spec.model, 'next')
+    assert.equal(job.spec.video_model, draft.video_model)
+    assert.equal(job.prompt, 'hi')
+    assert.equal(gateway.sessions.get(job.session_id)?.postedBodies.length, 1)
+  })
+
+  it('keeps video, account, billing and unrelated gateway errors distinct and private', async t => {
+    const { gateway, rpc } = await setup(t)
+    for (const [status, error, recovery] of [
+      [400, { type: 'invalid_request_error', message: 'invalid video model key' }, 'video'],
+      [402, { type: 'billing_error', quota_type: 'credit', message: 'Insufficient credit' }, 'credit'],
+      [403, { type: 'permission_error', message: 'Access denied' }, 'account'],
+      [429, { type: 'rate_limit_error', message: 'Rate limited' }, undefined],
+      [400, { type: 'invalid_request_error', message: "Field 'model.speed' is invalid" }, undefined],
+    ] as const) {
+      gateway.intercept = (method, path) => method === 'POST' && /^\/sessions\/[^/]+$/.test(path)
+        ? { status, body: { error } } : undefined
+      const result = await rpc('video_create', { prompt: 'hi', video_model: 'video_happywan_prime' })
+      assert.equal(result.structuredContent.error.recovery, recovery)
+      assert.ok(!JSON.stringify(result).includes(error.message))
+      if (recovery === 'video') assert.match(result.structuredContent.error.message, /HappyWan-Prime/)
+    }
+    assert.ok([...gateway.sessions.values()].every(session => !session.postedBodies.length))
+  })
+})
+
 describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud Gateway)', () => {
   let tmpRoot: string
   let gateway: MockVideoGateway

@@ -128,12 +128,21 @@ export interface VideoAuthStatus {
   readonly error?: string | undefined
 }
 
+type Recovery = 'director' | 'video' | 'account' | 'credit' | 'billing'
+interface VideoToolFailure {
+  code: string
+  message: string
+  recovery?: Recovery
+  modelId?: string
+  partial?: boolean
+}
+
 export interface VideoRpcEnvelope<T = unknown> {
   readonly isError?: boolean | undefined
   readonly content: readonly { readonly type: 'text'; readonly text: string }[]
   readonly structuredContent:
     | { readonly ok: true; readonly value: T }
-    | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } }
+    | { readonly ok: false; readonly error: Readonly<VideoToolFailure> }
 }
 
 export interface VideoInvokeResult<T = any> {
@@ -192,9 +201,14 @@ const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
 export class AppError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  recovery?: Recovery;
+  httpStatus?: number;
+  modelId?: string;
+  partial?: boolean;
+  constructor(code: string, message: string, recovery?: Recovery) {
     super(message);
     this.code = code;
+    if (recovery) this.recovery = recovery;
   }
 }
 
@@ -203,10 +217,10 @@ export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstan
   const RESOURCE_URI = "ui://qoder-video/app.html";
   const DEFAULT_BASE_URL = "https://api.qoder.com/api/v1/cloud";
   const CN_BASE_URL = "https://api.qoder.com.cn/api/v1/cloud";
-  const getDefaultModel = () => (options.defaultModel?.() || process.env.QODER_VIDEO_MODEL || "ultimate").trim() || "ultimate";
+  const preferredDirector = () => options.defaultModel?.()?.trim() || process.env.QODER_VIDEO_MODEL?.trim() || "";
+  const pinnedAgentId = () => (options.forcedAgentId?.() || process.env.QODER_VIDEO_AGENT_ID || "").trim();
   const getDefaultVideoGenModel = () => (options.defaultVideoModel?.() || process.env.QODER_VIDEO_GEN_MODEL || "video_happywan_prime").trim() || "video_happywan_prime";
   const getDefaultResolution = () => (options.defaultResolution?.() || process.env.QODER_VIDEO_RESOLUTION || "720P").trim().toUpperCase() || "720P";
-  const DEFAULT_MODEL = getDefaultModel();
   const DEFAULT_VIDEO_GEN_MODEL = getDefaultVideoGenModel();
   const DEFAULT_RESOLUTION = getDefaultResolution();
   const DEFAULT_DURATION_SECONDS = 15;
@@ -963,6 +977,22 @@ async function bearerFor(auth) {
 /* HTTP 客户端                                                         */
 /* ------------------------------------------------------------------ */
 
+function isDirectorRejection(message) {
+  return /^Field 'model' must reference an (?:available|enabled) model\.?\s*(?:[（(]HTTP 400[）)])?$/iu.test(String(message).trim());
+}
+
+function gatewayRecovery(status, error, message, body) {
+  if (status === 401 || status === 403 || error?.type === "service_account_binding_required") return "account";
+  if (status === 402 || error?.type === "billing_error") {
+    return error?.quota_type === "credit" || error?.code === "insufficient_credits" ? "credit" : "billing";
+  }
+  if (status !== 400 || (error?.type && error.type !== "invalid_request_error")) return;
+  if (isDirectorRejection(message)) return "director";
+  if (/^(?:tools\[\d+\]\.configs\[\d+\]\.model: )?invalid video model key\.?$/iu.test(message)) return "video";
+  if (!body?.agent?.model && body?.agent?.tools?.[0]?.configs?.[0]?.name === "VideoGen" &&
+      /^(?:json: )?unknown field ["']model["']\.?$/iu.test(message)) return "video";
+}
+
 async function fetchJson(url, { method = "GET", token, body, headers: extra = {}, timeout = 30000, signal } = {}) {
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort(signal?.reason || new Error("Aborted"));
@@ -993,7 +1023,11 @@ async function fetchJson(url, { method = "GET", token, body, headers: extra = {}
       const code = response.status === 401 || response.status === 403
         ? "video/credential-rejected"
         : data?.error?.type || `video/http-${response.status}`;
-      throw new AppError(code, `${String(message).slice(0, 300)}（HTTP ${response.status}）`);
+      const recovery = gatewayRecovery(response.status, data?.error, message, body);
+      const err = new AppError(code, `${String(message).slice(0, 300)}（HTTP ${response.status}）`, recovery);
+      err.httpStatus = response.status;
+      if (recovery === "director") err.modelId = body?.agent?.model || body?.model;
+      throw err;
     }
     if (text && data === null && ct.includes("text/html")) {
       throw new AppError("video/non-json", "网关返回了 HTML 页面而非 JSON API");
@@ -1780,7 +1814,7 @@ function normalizeVideoGenModel(raw) {
   if (hit) return hit;
   throw new AppError(
     "video/bad-request",
-    `不支持的 video_model：${v}（可选：video_happywan / video_happywan_prime / video_wan / video_wan_prime / auto）`
+    "Unsupported video generation model", "video"
   );
 }
 
@@ -1799,33 +1833,14 @@ async function applySessionAgentPatch(sessionId, agentPatch) {
       body: { agent: agentPatch }
     });
   } catch (err) {
-    const errMsg = String(err?.message || "");
-    // 兼容尚未合入最新 VideoGen configs[].model 枚举的旧网关：Wan 3.0 系列优先平滑回退至旧版标准/极速键，再兜底剥离 tools 保留其余字段
-    if (agentPatch.tools && /configs.*model|unknown field.*model|invalid video model key/iu.test(errMsg)) {
-      const reqVm = agentPatch.tools?.[0]?.configs?.[0]?.model;
-      const legacyFallback = reqVm === "video_wan" ? "video_standard" : (reqVm === "video_wan_prime" ? "video_prime" : "");
-      if (legacyFallback && /invalid video model key/iu.test(errMsg)) {
-        try {
-          await api(`/sessions/${encodeURIComponent(sessionId)}`, {
-            method: "POST",
-            body: { agent: { ...agentPatch, tools: buildAgentToolset(legacyFallback) } }
-          });
-          return;
-        } catch {
-          // 继续走下方剥离 tools 兜底
-        }
-      }
-      const rest = { ...agentPatch };
-      delete rest.tools;
-      if (Object.keys(rest).length) {
-        await api(`/sessions/${encodeURIComponent(sessionId)}`, {
-          method: "POST",
-          body: { agent: rest }
-        });
-      }
-      return;
-    }
-    throw err;
+    // Only retry equivalent Wan keys on older gateways. Never drop the selected tool config.
+    const requested = agentPatch.tools?.[0]?.configs?.[0]?.model;
+    const legacy = requested === "video_wan" ? "video_standard" : requested === "video_wan_prime" ? "video_prime" : "";
+    if (err.recovery !== "video" || !legacy) throw err;
+    await api(`/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "POST",
+      body: { agent: { ...agentPatch, tools: buildAgentToolset(legacy) } }
+    });
   }
 }
 
@@ -1922,10 +1937,11 @@ async function ensureEnvironment({ forceRefresh = false } = {}) {
 const MODEL_CACHE_TTL_MS = 10 * 60_000;
 const MODEL_CACHE = new Map();
 
-const FALLBACK_MODELS = [
+// Demo entries are never offered as a fallback for authenticated requests.
+const DEMO_MODELS = [
   {
-    id: "ultimate",
-    display_name: "Ultimate",
+    id: "demo-director",
+    display_name: "Demo Director",
     description: "旗舰推理与复杂分镜编排",
     description_i18n: {
       zh: "旗舰推理与复杂分镜编排",
@@ -1987,7 +2003,7 @@ const FALLBACK_MODELS = [
 
 function localizedModelsList(models, locale = detectHostLocale()) {
   return (models || []).map((m) => {
-    const fb = FALLBACK_MODELS.find((f) => f.id === m.id);
+    const fb = DEMO_MODELS.find((f) => f.id === m.id);
     const desc = fb && (!m.description || m.description === fb.description)
       ? T(fb.description_i18n, locale)
       : m.description;
@@ -1997,13 +2013,15 @@ function localizedModelsList(models, locale = detectHostLocale()) {
   });
 }
 
+function validModelId(id) {
+  return typeof id === "string" && id.length <= 128 && /^[a-z0-9._:/-]+$/iu.test(id);
+}
+
 function normalizeModelId(raw) {
-  const s = typeof raw === "string" ? raw.trim() : "";
-  if (!s) return getDefaultModel();
-  if (!/^[a-z0-9._:/-]+$/iu.test(s) || s.length > 128) {
-    throw new AppError("video/bad-model", `非法的模型 ID：${s.slice(0, 64)}`);
-  }
-  return s;
+  const id = typeof raw === "string" ? raw.trim() : raw;
+  if (id == null || id === "") return "";
+  if (!validModelId(id)) throw new AppError("video/bad-model", "Invalid director model ID", "director");
+  return id;
 }
 
 function formatPriceFactor(factor) {
@@ -2014,9 +2032,8 @@ function formatPriceFactor(factor) {
 }
 
 function mapCatalogModel(item) {
-  if (!item || typeof item.id !== "string" || !item.id.trim()) return null;
-  if (item.is_enabled === false) return null;
-  const id = item.id.trim();
+  const id = typeof item?.id === "string" ? item.id.trim() : "";
+  if (!validModelId(id) || item.is_enabled === false || item.is_enabled === 0) return null;
   const priceFactor = typeof item.price_factor === "number" ? item.price_factor : undefined;
   return {
     id,
@@ -2033,66 +2050,93 @@ function mapCatalogModel(item) {
   };
 }
 
-async function listModels(force = false) {
-  if (!resolveAuth()) {
-    return { models: FALLBACK_MODELS, default_model: DEFAULT_MODEL, source: "demo" };
-  }
+async function listModels({ refresh = false, forSend = false } = {}) {
+  if (!resolveAuth()) return { models: DEMO_MODELS, default_model: DEMO_MODELS[0].id, source: "demo" };
   try {
-    const auth = await resolvedAuth();
-    const scope = authScopeMeta(auth);
+    const scope = authScopeMeta(await resolvedAuth());
     const cacheKey = `${scope.base_url}|${scope.account_scope}|${scope.workspace_biz || "default"}`;
     const hit = MODEL_CACHE.get(cacheKey);
-    if (!force && hit && hit.exp > Date.now()) return hit.value;
-
+    if (!refresh && !forSend && hit && hit.exp > Date.now()) return hit.value;
+    MODEL_CACHE.delete(cacheKey);
     const raw = await api("/models", { timeout: 12000 });
-    const seen = new Set();
-    const models = (Array.isArray(raw?.data) ? raw.data : [])
-      .map(mapCatalogModel)
-      .filter((m) => m && !seen.has(m.id) && seen.add(m.id));
-
-    if (!models.length) {
-      return { models: FALLBACK_MODELS, default_model: DEFAULT_MODEL, source: "fallback" };
+    const entries = Array.isArray(raw?.data) ? raw.data : raw?.models;
+    if (!Array.isArray(entries)) throw new AppError("video/director-catalog", "Invalid model catalog", "director");
+    const models = [];
+    const enabled = new Set();
+    const disabled = new Set();
+    for (const item of entries) {
+      const model = mapCatalogModel(item);
+      if (!model) {
+        if (item?.is_enabled === false || item?.is_enabled === 0) disabled.add(item.id);
+        continue;
+      }
+      if (enabled.has(model.id)) continue;
+      enabled.add(model.id);
+      models.push(model);
     }
-    const preferredEnv = (process.env.QODER_VIDEO_MODEL || "").trim();
-    const defaultModel =
-      (preferredEnv && models.find((m) => m.id === preferredEnv)?.id) ||
-      models.find((m) => m.is_default)?.id ||
-      models.find((m) => m.id === "ultimate")?.id ||
-      models[0].id;
+    const preferred = preferredDirector();
+    const defaultModel = (enabled.has(preferred) && preferred) ||
+      (enabled.has(raw.default_model) && raw.default_model) ||
+      models.find(m => m.is_default)?.id || models[0]?.id || "";
     const value = { models, default_model: defaultModel, source: "cloud" };
     MODEL_CACHE.set(cacheKey, { value, exp: Date.now() + MODEL_CACHE_TTL_MS });
-    return value;
-  } catch {
-    return { models: FALLBACK_MODELS, default_model: DEFAULT_MODEL, source: "fallback" };
+    return forSend ? { ...value, disabled } : value;
+  } catch (err) {
+    if (forSend) {
+      if (err?.recovery || err?.code === "video/vpc-mismatch") throw err;
+      throw new AppError("video/director-catalog", "Could not load director models", "director");
+    }
+    return { models: [], default_model: "", source: "unavailable" };
   }
 }
 
-async function ensureAgent(requestedModel, { forceRefresh = false } = {}) {
-  const model = normalizeModelId(requestedModel);
-  const auth = await resolvedAuth();
-  const scope = authScopeMeta(auth);
+// Only the picker uses the cache. Validate before provisioning, uploading or cancelling.
+async function resolveDirectorForSend(requested, { existing = false } = {}) {
+  const selected = normalizeModelId(requested);
+  if (existing && !selected) {
+    throw new AppError("video/director-required", "Select a director for this session", "director");
+  }
+  const catalog = await listModels({ forSend: true });
+  const model = selected || catalog.default_model;
+  if (!catalog.models.some(m => m.id === model)) {
+    let code = "video/director-unavailable";
+    if (catalog.disabled?.has(model)) code = "video/director-disabled";
+    else if (!catalog.models.length) code = "video/no-directors";
+    const err = new AppError(code, "Director unavailable", "director");
+    if (model) err.modelId = model;
+    throw err;
+  }
+  return { model, pinned: model === catalog.default_model ? pinnedAgentId() : "" };
+}
+
+function sessionDirectorId(session, job) {
+  const live = session?.agent?.model;
+  return (typeof live === "string" ? live : live?.id) || job?.spec?.model;
+}
+
+async function ensureAgent({ model, pinned }, { forceRefresh = false } = {}) {
+  if (pinned && !forceRefresh) return pinned;
+  const scope = authScopeMeta(await resolvedAuth());
   const state = loadState(scope.profile_key);
   const cacheKey = `${scope.base_url}|${scope.account_scope}|${scope.workspace_biz || "default"}|${AGENT_KEY}|${model}`;
-  const forcedAgent = (options.forcedAgentId?.() || process.env.QODER_VIDEO_AGENT_ID || "").trim();
-  if (forcedAgent && model === getDefaultModel() && !forceRefresh) return forcedAgent;
   const cached = !forceRefresh ? state.agents[cacheKey] : "";
   if (cached) {
     try {
       const existing = await api(`/agents/${encodeURIComponent(cached)}`);
-      if (existing?.id && !existing.archived_at) return cached;
+      if (existing?.id && !existing.archived_at && (existing.model === model || existing.model?.id === model)) return cached;
     } catch (err) {
       if (!isNotFoundError(err)) throw err;
     }
   }
   const found = (await listAll("/agents")).find(
-    (a) => !a?.archived_at && a?.metadata?.[OWNER_KEY] === AGENT_KEY && ((model === DEFAULT_MODEL && !a.model) || a.model === model || a.model?.id === model)
+    (a) => !a?.archived_at && a?.metadata?.[OWNER_KEY] === AGENT_KEY && (a.model === model || a.model?.id === model)
   );
   let id = found?.id;
   if (!id) {
     const created = await api("/agents", {
       method: "POST",
       body: {
-        name: model === "ultimate" ? "Qoder Video Director" : `Qoder Video Director (${model})`,
+        name: `Qoder Video Director (${model})`,
         description: `Qoder Video 导演 Agent（v2 · ${model}）：多镜头剪辑、逐帧序列合成与 HyperFrames 渲染`,
         model,
         system: SYSTEM_PROMPT,
@@ -2959,7 +3003,8 @@ async function sendMessage(sessionId, text, { steer = true } = {}) {
 
 async function createVideo(args) {
   await ensureMediaServer();
-  const model = normalizeModelId(args.model);
+  const director = await resolveDirectorForSend(args.model);
+  const { model } = director;
   const videoModel = normalizeVideoGenModel(args.video_model);
   const resolution = normalizeResolution(args.resolution);
   const resolvedSkills = await resolveSessionSkills(args.skills);
@@ -2976,7 +3021,7 @@ async function createVideo(args) {
       skill_names: resolvedSkills.names
     }));
   }
-  let [agentId, environmentId] = await Promise.all([ensureAgent(model), ensureEnvironment()]);
+  let [agentId, environmentId] = await Promise.all([ensureAgent(director), ensureEnvironment()]);
   const mounted = await uploadAssets(args.assets);
   const title = (args.title || args.prompt).replace(/\s+/gu, " ").slice(0, 80);
   const hasMountedVideo = mounted.some((m) => /\.(mp4|mov|mkv|webm)$/iu.test(m.filename || m.mount_path || ""));
@@ -3010,12 +3055,13 @@ async function createVideo(args) {
   } catch (err) {
     if (!isNotFoundError(err)) throw err;
     [agentId, environmentId] = await Promise.all([
-      ensureAgent(model, { forceRefresh: true }),
+      ensureAgent(director, { forceRefresh: true }),
       ensureEnvironment({ forceRefresh: true })
     ]);
     session = await api("/sessions", { method: "POST", body: buildSessionBody(agentId, environmentId) });
   }
   const initAgentPatch = {};
+  if (agentId === director.pinned) initAgentPatch.model = model;
   if (resolvedSkills.bindings.length) initAgentPatch.skills = resolvedSkills.bindings;
   if (videoModel !== "auto") initAgentPatch.tools = buildAgentToolset(videoModel);
   await applySessionAgentPatch(session.id, initAgentPatch);
@@ -3100,7 +3146,7 @@ function progressLine(event) {
     return `${name}${cmd ? `: ${String(cmd).split("\n")[0].slice(0, 120)}` : ""}`;
   }
   if (type === "agent.artifact_delivered") return `交付：${artifactOf(event)?.filename || "文件"}`;
-  if (type === "session.error" || type === "error") return `错误：${event.error?.message || textOfContent(event.content) || "未知错误"}`;
+  if (type === "session.error" || type === "error") return `错误：${formatSessionErrorText(event)}`;
   return "";
 }
 
@@ -3286,6 +3332,7 @@ function isTransientSessionError(e) {
 
 function formatSessionErrorText(e) {
   const raw = String(e?.error?.message || textOfContent(e?.content) || "未知错误").trim();
+  if (isDirectorRejection(raw)) return submissionFailure(new AppError("video/director-unavailable", raw, "director"), {}).message;
   if (isTransientSessionError(e) && /(?:tcp handshaker shutdown|failed to connect to all addresses|stream_interrupted)/iu.test(raw)) {
     return "上游模型推理流连接中断。可继续原工程，优先复用可用镜头。";
   }
@@ -3674,6 +3721,7 @@ async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = 
     return a && /\.(mp4|mov|webm)$/iu.test(a.filename || "");
   });
   let autoReceipt = null;
+  let failureReason = null;
   let recoverableTransientErrorId = null;
   // 当上游模型流发生瞬时网络闪断（如 gRPC :50057 tcp handshaker shutdown / stream_interrupted）且本轮尚未交付成片时，自动静默断点续跑（每轮用户请求最多 2 次）
   if (finalStatus === "done" && endedWithError) {
@@ -3694,15 +3742,15 @@ async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = 
     );
     if (allowAutoResume && eligibleForAutoResume) {
       try {
-        autoReceipt = await withJobChange(sessionId, () => sendMessage(
-          sessionId,
-          `${AUTO_RESUME_PREFIX}\n上游模型连接刚发生瞬时闪断，请基于当前 /data/work 已有工程与已生成镜头直接从断点继续完成剩余工序并交付成片，无需重复生成已就绪的素材。`,
-          { steer: false }
-        ));
+        autoReceipt = await withJobChange(sessionId, async () => {
+          await resolveDirectorForSend(sessionDirectorId(session, job), { existing: true });
+          return sendMessage(sessionId, `${AUTO_RESUME_PREFIX}\n上游模型连接刚发生瞬时闪断，请基于当前 /data/work 已有工程与已生成镜头直接从断点继续完成剩余工序并交付成片，无需重复生成已就绪的素材。`,
+            { steer: false });
+        });
         resumedIds.push(lastTransientErr.id);
         finalStatus = "running";
-      } catch {
-        // 续跑请求若失败则保留失败态，避免阻塞状态查询
+      } catch (err) {
+        failureReason = submissionFailure(err, { model: sessionDirectorId(session, job) }).message;
       }
       const changed = newerJob();
       if (changed) return changed;
@@ -3715,7 +3763,6 @@ async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = 
     }
   }
 
-  let failureReason = null;
   const hasAnyDeliveredVideo = artifacts.some((a) => /\.(mp4|mov|webm)$/iu.test(a.filename || ""));
   if (finalStatus === "done" && (!hasAnyDeliveredVideo || (job.require_delivery && !deliveredVideoThisTurn))) {
     // 会话已结束（idle）但未交付任何视频文件：提取工具报错或会话错误，避免伪装成「已完成」却无视频
@@ -3789,11 +3836,12 @@ async function waitForSessionIdle(sessionId, maxWaitMs = 4200) {
 
 async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [], rawSkills = undefined, requestedVideoModel = undefined, { interrupt = false, resumeOnly = false, resolution: requestedResolution = undefined } = {}) {
   await ensureMediaServer();
-  const nextModel = requestedModel ? normalizeModelId(requestedModel) : "";
+  const selected = normalizeModelId(requestedModel);
   const nextVideoModel = requestedVideoModel !== undefined && requestedVideoModel !== "" ? normalizeVideoGenModel(requestedVideoModel) : "";
   const nextResolution = requestedResolution !== undefined && requestedResolution !== "" ? normalizeResolution(requestedResolution) : "";
   if (resumeOnly && interrupt) throw new AppError("video/bad-request", "继续生成不能同时打断任务");
   if (!resolveAuth()) {
+    const nextModel = selected ? (await resolveDirectorForSend(selected)).model : "";
     if (resumeOnly && demo.status(sessionId).status === "running") throw new AppError("video/not-ready", "任务仍在运行");
     const resolvedSkills = Array.isArray(rawSkills) ? await resolveSessionSkills(rawSkills) : null;
     const demoNames = new Set();
@@ -3826,6 +3874,8 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
   if (job?.cancel_pending || (resumeOnly && liveStatus !== "idle")) {
     throw new AppError("video/not-ready", "当前会话尚未确认可继续，请刷新状态后重试");
   }
+  const prevModel = sessionDirectorId(liveSession, job);
+  const { model: nextModel } = await resolveDirectorForSend(selected || prevModel, { existing: true });
   const wasRunning = liveStatus === "running" || liveStatus === "rescheduling" || (!liveStatus && job?.status === "running");
   let didInterrupt = Boolean(interrupt && wasRunning);
   let isSteering = Boolean(wasRunning && !didInterrupt);
@@ -3837,10 +3887,9 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
   }
 
   const resolvedSkills = Array.isArray(rawSkills) ? await resolveSessionSkills(rawSkills) : null;
-  const prevModel = job?.spec?.model || DEFAULT_MODEL;
   const prevVideoModel = job?.spec?.video_model || "auto";
   const agentPatch = {};
-  if (nextModel && nextModel !== prevModel) agentPatch.model = nextModel;
+  if (selected && nextModel !== prevModel) agentPatch.model = nextModel;
   if (nextVideoModel && nextVideoModel !== prevVideoModel) agentPatch.tools = buildAgentToolset(nextVideoModel);
   if (resolvedSkills) agentPatch.skills = resolvedSkills.bindings;
   const baseJob = job || { session_id: sessionId, title: sessionId, artifacts: [], downloads: [] };
@@ -3862,7 +3911,8 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     if (!resumeOnly || (!confirmed.length && !Object.keys(agentPatch).length)) return err;
     const current = findScopedJob(sessionId, activeScope) || baseJob;
     if (confirmed.length) upsertJob({ ...current, ...activeScope, resume_mounts: confirmed }, activeScope.profile_key);
-    return new AppError(err.code || "video/revise", err.message + "（部分配置或素材可能已生效，请先核对原工程）");
+    err.partial = true;
+    return err;
   };
   try {
     for (const m of mounted) {
@@ -3871,7 +3921,7 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     }
     if (Object.keys(agentPatch).length) {
       try { await applySessionAgentPatch(sessionId, agentPatch); }
-      catch (err) { if (!isSteering) throw err; }
+      catch (err) { if (!isSteering || agentPatch.model || err.recovery) throw err; }
     }
   } catch (err) { throw partialFailure(err); }
   const assetSection = mounted.length
@@ -3946,7 +3996,7 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     transcript: [...prevTranscript, optimisticEntry].slice(-150),
     spec: {
       ...(baseJob.spec || {}),
-      ...(nextModel ? { model: nextModel } : {}),
+      ...(selected || prevModel ? { model: nextModel } : {}),
       ...(nextVideoModel ? { video_model: nextVideoModel } : {}),
       ...(nextResolution ? { resolution: nextResolution } : {}),
       ...(mergedNames.length ? { mounted_names: mergedNames } : {}),
@@ -4774,7 +4824,7 @@ const demo = (() => {
             fps: Number(args.fps) || 30,
             motion_mode: args.motion_mode || "auto",
             style: args.style,
-            model: normalizeModelId(args.model),
+            model: args.model,
             video_model: normalizeVideoGenModel(args.video_model),
             ...(args.max_credit_cost ? { max_credit_cost: String(args.max_credit_cost) } : {}),
             ...(args.mounted_names?.length ? { mounted_names: args.mounted_names } : {}),
@@ -4911,6 +4961,7 @@ async function authStatus(verify = false, locale = detectHostLocale()) {
 
 async function saveCredential({ token, base_url, kind }) {
   await ensureHostEnvHydrated();
+  const before = resolveAuth();
   const value = String(token || "").trim();
   if (!value) throw new AppError("video/bad-request", "token 不能为空");
   const vpc = activeVpcConfig();
@@ -4935,7 +4986,12 @@ async function saveCredential({ token, base_url, kind }) {
   writePrivateJson(CRED_FILE, { active_profile: pk, profiles });
   MODEL_CACHE.clear();
   SKILL_CACHE.clear();
-  return authStatus();
+  const status = await authStatus();
+  const after = resolveAuth();
+  if (before?.token === value && after?.token === value && before.kind === after.kind && before.base_url === after.base_url) {
+    status.same_connection = true;
+  }
+  return status;
 }
 
 async function clearCredential() {
@@ -5050,7 +5106,7 @@ function tools(locale = detectHostLocale()) {
       inputSchema: schema({
         prompt: str(tr("视频简报：主题、分镜动作、节奏转场、画面文案、品牌色等", "Video brief: subject, shot actions, pacing, transitions, on-screen copy, brand colors", "影片簡報：主題、分鏡動作、節奏轉場、畫面文案、品牌色等", "비디오 브리프: 주제, 샷 액션, 템포 및 전환, 화면 텍스트, 브랜드 컬러 등"), 8000),
         title: str(tr("任务标题（可选）", "Optional task title", "任務標題（可選）", "작업 제목 (선택)"), 80),
-        model: str(tr("导演 Agent 使用的对话模型 ID（可选，如 ultimate / auto / performance / efficient）", "Director orchestration LLM ID (optional: ultimate / auto / performance / efficient)", "導演 Agent 使用的對話模型 ID（可選：ultimate / auto / performance / efficient）", "디렉터 에이전트 오케스트레이션 모델 ID (선택: ultimate / auto / performance / efficient)"), 128),
+        model: str(tr("可选的导演对话模型 ID，留空时从当前账号的可用目录选择", "Optional director chat model ID. Omit to use the available account default.", "可選的導演對話模型 ID，留空時從目前帳戶的可用清單選擇", "감독 대화 모델 ID입니다. 생략하면 계정의 사용 가능한 기본 모델을 사용합니다."), 128),
         video_model: {
           type: "string",
           enum: ["auto", "video_wan", "video_wan_prime", "video_happywan", "video_happywan_prime", "video_standard", "video_prime"],
@@ -5306,8 +5362,53 @@ function success(value, text) {
   return { content: [{ type: "text", text: text ?? JSON.stringify(value) }], structuredContent: { ok: true, value } };
 }
 
-function failure(code, message) {
-  return { isError: true, content: [{ type: "text", text: message }], structuredContent: { ok: false, error: { code, message } } };
+function failure(code, message, details = {}) {
+  const error = { code, message, ...details };
+  return { isError: true, content: [{ type: "text", text: message }], structuredContent: { ok: false, error } };
+}
+
+// All three clients consume this message. Keep the raw HTTP response out of both
+// the text content and the structured RPC payload.
+function submissionFailure(err, args, locale = detectHostLocale()) {
+  const tr = (zh, en, zhHK, koKR) => T({ zh, en, "zh-HK": zhHK, "ko-KR": koKR }, locale);
+  const code = err instanceof AppError ? err.code : "video/internal";
+  let recovery = err?.recovery;
+  if (code === "video/credential-rejected" || code === "video/no-credential") recovery = "account";
+  let message = err?.message;
+  let modelId;
+  if (code === "video/director-required") {
+    message = tr("无法确认原任务的导演对话模型，请选择可用模型后重新发送。", "The original director chat model is unknown. Choose an available model and send again.", "無法確認原任務的導演對話模型，請選擇可用模型後重新傳送。", "기존 감독 대화 모델을 확인할 수 없습니다. 사용 가능한 모델을 선택하고 다시 보내세요.");
+  } else if (code === "video/director-catalog") {
+    message = tr("暂时无法获取导演对话模型，请检查网络或账号配置后刷新。", "Could not load director chat models. Check the connection and account, then refresh.", "暫時無法取得導演對話模型，請檢查網絡或帳戶設定後重新整理。", "감독 대화 모델을 불러오지 못했습니다. 네트워크와 계정을 확인한 후 새로 고치세요.");
+  } else if (code === "video/no-directors") {
+    message = tr("当前没有可用的导演对话模型，请检查账号和工作区权限。", "No director chat models are available. Check your account and workspace access.", "目前沒有可用的導演對話模型，請檢查帳戶和工作區權限。", "사용 가능한 감독 대화 모델이 없습니다. 계정과 워크스페이스 권한을 확인하세요.");
+  } else if (recovery === "director") {
+    const id = err.modelId || args.model;
+    if (validModelId(id)) modelId = id;
+    const label = modelId ? ` “${modelId}”` : "";
+    const disabled = code === "video/director-disabled";
+    message = tr(
+      `当前账号${disabled ? "未启用" : "无法使用"}导演对话模型${label}。请切换对话模型后重新发送。`,
+      `Director chat model${label} is ${disabled ? "disabled" : "unavailable"}. Switch chat models and send again.`,
+      `目前帳戶${disabled ? "未啟用" : "無法使用"}導演對話模型${label}。請切換對話模型後重新傳送。`,
+      `감독 대화 모델${label}을 사용할 수 없습니다. 대화 모델을 변경하고 다시 보내세요.`
+    );
+  } else if (recovery === "video") {
+    const id = args.video_model || getDefaultVideoGenModel();
+    if (validModelId(id)) modelId = id;
+    const label = VIDEO_GEN_MODELS.find(m => m.id === id)?.display_name || modelId || "";
+    message = tr(`视频生成模型 ${label} 不可用，请切换视频模型后重新发送。`, `Video model ${label} is unavailable. Switch video models and send again.`, `影片生成模型 ${label} 無法使用，請切換影片模型後重新傳送。`, `동영상 모델 ${label}을 사용할 수 없습니다. 모델을 변경하고 다시 보내세요.`);
+  } else if (recovery === "account") {
+    message = tr("请检查账号凭据和工作区权限后重试。", "Check your credentials and workspace access before retrying.", "請檢查帳戶憑據和工作區權限後重試。", "계정 인증 정보와 워크스페이스 권한을 확인한 후 다시 시도하세요.");
+  } else if (recovery === "credit" || recovery === "billing") {
+    message = tr("请检查当前账号的套餐和 Credits 余额后重试。", "Check your plan and Credits balance before retrying.", "請檢查目前帳戶的方案和 Credits 餘額後重試。", "요금제와 크레딧 잔액을 확인한 후 다시 시도하세요.");
+  } else if (err?.httpStatus === 429) {
+    message = tr("当前请求受到用量或频率限制，请检查账号用量或稍后重试。", "Usage or rate limit reached. Check usage or try again later.", "目前請求受用量或頻率限制，請檢查帳戶用量或稍後重試。", "사용량이나 요청 한도를 확인하거나 나중에 다시 시도하세요.");
+  } else if (err?.httpStatus || ["video/network", "video/timeout", "video/non-json", "video/internal"].includes(code)) {
+    message = tr("暂时无法提交，请检查网络和任务设置后重试。", "Could not submit. Check your connection and task settings, then retry.", "暫時無法提交，請檢查網絡和任務設定後重試。", "제출할 수 없습니다. 네트워크와 작업 설정을 확인하고 다시 시도하세요.");
+  }
+  if (err?.partial) message += " " + tr("部分配置或素材可能已生效，请先核对原工程。", "Some changes may already be in the project. Check it before retrying.", "部分設定或素材可能已生效，請先核對原專案。", "일부 변경 사항이 이미 적용되었을 수 있습니다. 먼저 프로젝트를 확인하세요.");
+  return { code, message, recovery, modelId, partial: err?.partial };
 }
 
 function need(args, key) {
@@ -5633,6 +5734,16 @@ function currentWorkspaceJobs(realAuth) {
 }
 
 async function callTool(name, args = {}) {
+  if (!["video_create", "video_revise", "video_workbench_export"].includes(name)) return dispatchTool(name, args);
+  try {
+    return await dispatchTool(name, args);
+  } catch (err) {
+    const { code, message, ...details } = submissionFailure(err, args, detectHostLocale(args.locale));
+    return failure(code, message, details);
+  }
+}
+
+async function dispatchTool(name, args) {
   await refreshHostAuthCache();
   const locale = detectHostLocale(args?.locale);
   const tr = (zh, en, zhHK, koKR) => T({ zh, en, "zh-HK": zhHK, "ko-KR": koKR }, locale);
@@ -5770,7 +5881,7 @@ async function callTool(name, args = {}) {
       return success(out, tr(`已在文件管理器中打开：${out.opened}`, `Opened in file manager: ${out.opened}`, `已在檔案管理員中開啟：${out.opened}`, `파일 관리자에서 열었습니다: ${out.opened}`));
     }
     case "video_models": {
-      const catalog = await listModels(args.refresh === true);
+      const catalog = await listModels({ refresh: args.refresh === true });
       const models = localizedModelsList(catalog.models, locale);
       return success(
         { ...catalog, models, video_models: localizedVideoGenModels(locale), default_video_model: normalizeVideoGenModel(undefined) },
@@ -5866,7 +5977,10 @@ async function callTool(name, args = {}) {
       };
     }
     const err = res?.structuredContent?.error;
-    throw new AppError(err?.code || "video/internal", err?.message || "Video operation failed");
+    const failure = new AppError(err?.code || "video/internal", err?.message || "Video operation failed", err?.recovery);
+    if (err?.modelId) failure.modelId = err.modelId;
+    if (err?.partial) failure.partial = true;
+    throw failure;
   }
 
   return {

@@ -90,7 +90,7 @@
        # vpcEndpoint: https://<tenant>.vpc.qoder.com.cn
        # vpcOpenapiEndpoint: https://<tenant>-openapi.vpc.qoder.com.cn
        videoModel: video_happywan_prime    # video_happywan_prime | video_happywan | video_wan | video_wan_prime | auto
-       model: ultimate                     # 默认云端导演编排模型
+       # model: <director-id>              # 可选，仅在当前账号启用该模型时优先使用
        resolution: 720P                    # 720P | 1080P | 480P
        # outputDir: /Users/you/Movies/Qoder Video
    ```
@@ -106,9 +106,11 @@
 ### 1. 独立一级应用 `视频`（Video Studio 工作台）
 
 1. 打开 `dsh web` 或桌面客户端，点击左侧主导航栏的 **「视频」**（英文界面为 **`Video`**）进入独立工作台。
-2. 在底部输入栏前置选择器中按需选择 **`VideoGen` 模型**（默认 `⚡HappyWan-Prime`）、**导演模型**（默认 `Ultimate`）、**分辨率**（`720P` / `1080P` / `480P`）、**画幅与帧率**（`16:9` / `9:16` / `1:1` · `24` / `30` / `60fps`）及 **Skills**（可勾选内置 `video-shotcraft` 或上传本地 `.zip` / `SKILL.md`）。
+2. 在底部输入栏前置选择器中按需选择 **`VideoGen` 模型**（默认 `⚡HappyWan-Prime`）、**导演模型**（默认跟随当前账号的可用目录）、**分辨率**（`720P` / `1080P` / `480P`）、**画幅与帧率**（`16:9` / `9:16` / `1:1` · `24` / `30` / `60fps`）及 **Skills**（可勾选内置 `video-shotcraft` 或上传本地 `.zip` / `SKILL.md`）。
 3. 点击 `📎 素材`、拖拽文件或直接 `⌘V` 粘贴截图/参考视频/音频（单次最多挂载 **24 个本地文件**、单文件最大 **500 MiB**），输入创意简报并发送。
 4. 右侧检视屏可随时在 **「导演实况」**、**「成片预览」**（HTTP 206 流媒体即点即播，`F` 键全屏）与 **「逐帧精修」**（四轨时间线编辑并重渲染）之间切换。
+
+发送前会重新查询导演对话模型。未指定时优先使用可用的插件配置或 `QODER_VIDEO_MODEL`，其次使用云端默认项，最后使用可用列表首项。已选模型停用或下架时，工作台会保留草稿和附件。点「切换对话模型」后重新发送，视频生成模型保持不变。目录为空或加载失败时，可刷新或检查账号配置。模型不可用本身不能说明 Credits 不足。
 
 ### 2. 普通会话工具集与 HappyWan 黄金提示词公式
 
@@ -140,13 +142,13 @@
 | 命令 | 作用 |
 |---|---|
 | `/qoder-video` | 查看当前连接状态、区域网关、默认模型/分辨率与最近 5 条视频任务 |
-| `/qoder-video create [--res 720P\|1080P\|480P] [--ratio 16:9\|9:16\|1:1] [--vmodel <id>] [--asset <path>] [--shotcraft] <简报>` | 直接从命令行或输入框发起云端视频生成任务 |
+| `/qoder-video create [--res 720P\|1080P\|480P] [--ratio 16:9\|9:16\|1:1] [--vmodel <id>] [--model <id>] [--asset <path>] [--shotcraft] <简报>` | 直接从命令行或输入框发起云端视频生成任务 |
 | `/qoder-video status <session_id>` | 查看指定任务的四阶段进度、Credits 消耗与已交付文件 |
 | `/qoder-video list [limit]` | 列出当前区域空间下的历史视频任务 |
-| `/qoder-video revise <session_id> [--interrupt] <修改意见>` | 对运行中任务实时插话（加 `--interrupt` 立即打断转向），或对已完成成片发起增量改片 |
+| `/qoder-video revise <session_id> [--model <id>] [--interrupt\|--resume] [修改意见]` | 对运行中任务实时插话（加 `--interrupt` 立即打断转向），或对已完成成片发起增量改片 |
 | `/qoder-video download <session_id> [dir]` | 下载成片 MP4、封面图与源码归档到本地 |
 | `/qoder-video cancel <session_id> [--archive]` | 终止运行中的任务（加 `--archive` 同步归档移除） |
-| `/qoder-video models` / `/qoder-video skills` | 列出当前可用的 `VideoGen` 模型、导演编排模型与 Skills（含 `builtin:video-shotcraft`） |
+| `/qoder-video models [--refresh]` / `/qoder-video skills` | 列出当前可用的 `VideoGen` 模型、导演编排模型与 Skills（含 `builtin:video-shotcraft`） |
 | `/qoder-video auth [verify\|clear\|<token> [baseURL]]` | 查看、在线校验、保存或清除 Qoder Cloud 凭据 |
 
 ---

@@ -154,7 +154,7 @@ export interface Config {
   saKeyEnv?: string
   /** Literal PAT or SA Key; prefer `tokenEnv` / `~/.dsh/.env` so secrets stay out of config files. */
   token?: string
-  /** Default director orchestration LLM ID (default `ultimate`). */
+  /** Preferred director ID, used only if the account has enabled it. */
   model?: string
   /** Default `VideoGen` video model (default `video_happywan_prime`). */
   videoModel?: VideoGenModelId
@@ -188,7 +188,7 @@ export const Config: z<Config> = z.object({
   tokenEnv: z.string().role('credential-ref').default('QODER_PAT'),
   saKeyEnv: z.string().role('credential-ref').default('QODER_SA_KEY'),
   token: z.string().role('secret'),
-  model: z.string().min(1).default(DEFAULT_DIRECTOR_MODEL),
+  model: z.string().default(DEFAULT_DIRECTOR_MODEL),
   videoModel: z.union(VIDEO_GEN_MODEL_IDS).default(DEFAULT_VIDEO_GEN_MODEL),
   resolution: z.union(RESOLUTION_TIERS).default(DEFAULT_RESOLUTION),
   environmentId: z.string().min(1).volatile(),

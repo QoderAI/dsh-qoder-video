@@ -20,7 +20,8 @@ export const COMMAND_NAME = 'qoder-video'
 export const DEFAULT_BASE_URL = 'https://api.qoder.com/api/v1/cloud'
 export const CN_BASE_URL = 'https://api.qoder.com.cn/api/v1/cloud'
 
-export const DEFAULT_DIRECTOR_MODEL = 'ultimate'
+/** Empty means resolve the account default at submission time. */
+export const DEFAULT_DIRECTOR_MODEL = ''
 export const DEFAULT_VIDEO_GEN_MODEL = 'video_happywan_prime'
 export const DEFAULT_RESOLUTION = '720P'
 export const BUILTIN_SHOTCRAFT_ID = 'builtin:video-shotcraft'

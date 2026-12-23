@@ -357,7 +357,7 @@ export function createQoderVideoTools(
       },
       model: {
         type: 'string',
-        description: 'Cloud director orchestration LLM ID (default `ultimate`; also `auto`, `performance`, `efficient`).',
+        description: 'Optional director chat model ID. Omit to use the current account\'s available default. See /qoder-video models --refresh.',
       },
       resolution: {
         type: 'string',
