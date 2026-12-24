@@ -3217,6 +3217,7 @@ var MODE_NAME_MAP = {
     jobOpSeq: 0,
     workspaceSeq: 0,
     drafts: new Map(),
+    copiedRestart: null,
     lastPollOkAt: 0,
     lastWatchdogTier: 0,
     retrying: false,
@@ -4469,7 +4470,7 @@ var MODE_NAME_MAP = {
       : L("切回内嵌视图（恢复宿主顶部标题栏与左侧常驻导航以便跨屏幕拖动窗口）", "Return to inline card view");
   }
   var localizedTools = new Set(["open_video_studio", "video_auth", "video_status", "video_models",
-    "video_skills", "video_create", "video_revise", "video_workbench_export"]);
+    "video_skills", "video_skill_upload", "video_create", "video_revise", "video_cancel", "video_workbench_export"]);
   async function callTool(name, args, timeoutMs) {
     var input = localizedTools.has(name) ? Object.assign({ locale: S.locale }, args) : args;
     var r = await rpc("tools/call", { name: name, arguments: input }, timeoutMs);
@@ -4576,8 +4577,10 @@ var MODE_NAME_MAP = {
         retry.replaceWith(select);
       });
       if (err.code !== "video/director-catalog" && err.code !== "video/no-directors") retry.click();
-    } else if (kind === "retry-resume" && confirmResume) {
-      addErrorAction(L4("确认重试继续生成", "Confirm resume retry", "確認重試繼續產生", "재개 재시도 확인"), confirmResume);
+    } else if ((kind === "retry-resume" || kind === "retry-resume-changed") && confirmResume) {
+      addErrorAction(kind === "retry-resume-changed"
+        ? L4("确认按新设置继续生成", "Resume with new settings", "確認以新設定繼續產生", "새 설정으로 재개")
+        : L4("确认重试继续生成", "Confirm resume retry", "確認重試繼續產生", "재개 재시도 확인"), confirmResume);
     } else if (kind === "restart" && err.restartFrom) {
       var job = currentJob();
       if (!job) {
@@ -4586,7 +4589,7 @@ var MODE_NAME_MAP = {
         });
       } else {
         addErrorAction(L4("复制到新草稿", "Copy to a new draft", "複製到新草稿", "새 초안으로 복사"), function () {
-          prefillDraftFromJob(job);
+          prefillDraftFromJob(job, err.restartFrom);
         });
       }
     } else if (kind === "video") {
@@ -7523,6 +7526,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     stopPoll();
     S.drafts.forEach(function (draft) { releasePreviews(draft.assets); });
     S.drafts.clear();
+    S.copiedRestart = null;
     wbStopPlay();
     clearTimeout(S.wb.saveTimer);
     Object.assign(S.wb, { project: null, sessionId: null, history: [], future: [], loading: false, nativeInfo: null });
@@ -7533,6 +7537,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     S.selectedSkills = [];
     $("styleField").value = "";
     $("assetInput").value = "";
+    $("skillPathInput").value = "";
     S.skillsTouched = false;
     $("draft").value = "";
     clearMountedAssets();
@@ -7837,12 +7842,14 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
   async function uploadSkillFromBrowserFiles(fileList, isFolder) {
     var files = Array.prototype.slice.call(fileList || []);
     if (!files.length || S.uploadingSkill) return;
+    var workspace = S.workspaceSeq;
     S.uploadingSkill = true;
     renderComposerPills();
     try {
       var res;
       if (!isFolder && files.length === 1) {
         var sp = await stageRawFileToPath(files[0]);
+        if (workspace !== S.workspaceSeq) return;
         res = await callTool("video_skill_upload", { path: sp }, 240000);
       } else {
         var stagedEntries = [];
@@ -7854,16 +7861,18 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
           totalSz += f.size || 0;
           if (totalSz > 50 * 1024 * 1024) throw new Error(L("Skill 文件夹总大小超过 50 MiB 上限", "Skill folder exceeds the 50 MiB size limit"));
           var pth = await stageRawFileToPath(f);
+          if (workspace !== S.workspaceSeq) return;
           stagedEntries.push({ rel_path: rel, staged_path: pth });
         }
         res = await callTool("video_skill_upload", { files: stagedEntries }, 240000);
       }
-      if (res && res.skill) applyUploadedSkill(res.skill);
+      if (workspace === S.workspaceSeq && res && res.skill) applyUploadedSkill(res.skill);
     } catch (err) {
-      showErr(L("上传 Skill 失败：", "Failed to upload Skill: ") + err.message);
+      if (workspace === S.workspaceSeq) showErr(err.message);
+    } finally {
+      S.uploadingSkill = false;
+      renderComposerPills();
     }
-    S.uploadingSkill = false;
-    renderComposerPills();
   }
 
   $("pickSkillZipBtn").onclick = function () { $("skillZipPicker").value = ""; $("skillZipPicker").click(); };
@@ -7874,17 +7883,18 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
   async function uploadSkillByPathInput() {
     var p = $("skillPathInput").value.trim();
     if (!p || S.uploadingSkill) return;
+    var workspace = S.workspaceSeq;
     S.uploadingSkill = true;
     $("uploadSkillPathBtn").disabled = true;
     renderComposerPills();
     try {
       var res = await callTool("video_skill_upload", { path: p }, 240000);
-      if (res && res.skill) {
+      if (workspace === S.workspaceSeq && res && res.skill) {
         applyUploadedSkill(res.skill);
         $("skillPathInput").value = "";
       }
     } catch (err) {
-      showErr(L("上传 Skill 失败：", "Failed to upload Skill: ") + err.message);
+      if (workspace === S.workspaceSeq) showErr(err.message);
     }
     S.uploadingSkill = false;
     $("uploadSkillPathBtn").disabled = false;
@@ -8020,6 +8030,13 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(false); }
   });
 
+  function creationArgs(text) {
+    var args = { prompt: text, model: S.selectedDirector || S.preferredModel || undefined, video_model: S.videoModel, aspect_ratio: S.aspect, resolution: normRes(S.resolution), fps: Number(S.fps) || 30, motion_mode: S.mode, skills: S.selectedSkills.slice() };
+    if (S.dur) args.duration_seconds = Number(S.dur);
+    if ($("styleField").value.trim()) args.style = $("styleField").value.trim();
+    return args;
+  }
+
   async function submit(interruptMode, quickResume, restartFrom, retryRequest) {
     var sid = S.current;
     var workspace = S.workspaceSeq;
@@ -8063,16 +8080,25 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
         if (S.skillsTouched) revArgs.skills = S.selectedSkills.slice();
         var resumeRequest = revArgs.resume_only && JSON.stringify(revArgs);
         if (retryRequest) {
-          if (resumeRequest !== retryRequest) {
+          if (resumeRequest !== retryRequest.request) {
             throw new Error(L4("请求已变化，请核对后重新提交。", "The request changed. Review it before submitting again.", "請求已變更，請核對後重新提交。", "요청이 변경되었습니다. 확인 후 다시 제출하세요."));
           }
-          revArgs.retry_resume = true;
+          if (retryRequest.changed) revArgs.retry_with_changes = true;
+          else revArgs.retry_resume = true;
         }
         job = await callTool("video_revise", revArgs, 180000);
       } else {
-        var args = { prompt: text, model: S.selectedDirector || S.preferredModel || undefined, video_model: S.videoModel, aspect_ratio: S.aspect, resolution: normRes(S.resolution), fps: Number(S.fps) || 30, motion_mode: S.mode, skills: S.selectedSkills.slice() };
-        if (S.dur) args.duration_seconds = Number(S.dur);
-        if ($("styleField").value.trim()) args.style = $("styleField").value.trim();
+        var args = creationArgs(text);
+        var copy = S.copiedRestart;
+        S.copiedRestart = null;
+        // Reattached files can have new staging paths. The core checks their contents.
+        if (!restartFrom && copy && copy.request === JSON.stringify(args) &&
+            copy.names.length === assets.length && assets.every(function (a, i) { return a.name === copy.names[i]; })) {
+          restartFrom = copy.sessionId;
+          if (copy.title) args.title = copy.title;
+          if (copy.language) args.language = copy.language;
+          if (copy.maxCreditCost) args.max_credit_cost = copy.maxCreditCost;
+        }
         if (readyPaths.length) args.assets = readyPaths;
         if (restartFrom) args.restart_from = restartFrom;
         job = await callTool("video_create", args, 240000);
@@ -8116,7 +8142,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
       if (workspace !== S.workspaceSeq) return;
       if (S.current === sid) showSubmissionError(err, resumeRequest && function () {
         if (workspace !== S.workspaceSeq || sid !== S.current || attempt !== S.jobOpSeq) return;
-        submit(false, quickResume, null, resumeRequest);
+        submit(false, quickResume, null, { request: resumeRequest, changed: err.recovery === "retry-resume-changed" });
       });
       if (sid) {
         if (S.current === sid) schedulePoll(sid, 1400);
@@ -8137,6 +8163,9 @@ $("sendBtn").onclick = function () { submit(false); };
   function stopPoll() { if (S.pollTimer) { clearTimeout(S.pollTimer); S.pollTimer = null; } }
   function isDownloading(job) {
     return !!(job && (job.artifacts || []).some(function (a) { return a.download_status === "downloading"; }));
+  }
+  function needsStatusPoll(job) {
+    return Boolean(job && (job.status === "running" || job.cancel_pending));
   }
   function schedulePoll(id, ms, preferCache, allowAutoResume) {
     if (S.current !== id) return;
@@ -8183,7 +8212,7 @@ $("sendBtn").onclick = function () { submit(false); };
       } else {
         renderAll(false);
       }
-      if (job.status === "running") schedulePoll(id, 3000, false, !job.cancel_pending);
+      if (needsStatusPoll(job)) schedulePoll(id, 3000, false, !job.cancel_pending);
       else if (isDownloading(job)) schedulePoll(id, 1400, true);
     } catch (err) {
       if (S.jobOpSeq !== opAtStart) return;
@@ -8191,8 +8220,8 @@ $("sendBtn").onclick = function () { submit(false); };
       if (S.pollFailures === 1) renderFeed(true);
       if (S.pollFailures >= 2) showErr(err.message);
       var activeJob = currentJob();
-      if (S.current === id && activeJob && (activeJob.status === "running" || isDownloading(activeJob))) {
-        schedulePoll(id, Math.min(12000, 3000 * S.pollFailures), activeJob.status !== "running", allowAutoResume);
+      if (S.current === id && (needsStatusPoll(activeJob) || isDownloading(activeJob))) {
+        schedulePoll(id, Math.min(12000, 3000 * S.pollFailures), !needsStatusPoll(activeJob), allowAutoResume);
       }
     }
   }
@@ -8216,11 +8245,12 @@ $("sendBtn").onclick = function () { submit(false); };
       S.drafts.set(S.current, {
         text: text, assets: S.assets, selectedDirector: S.selectedDirector || (S.current ? "" : S.preferredModel),
         videoModel: S.videoModel, userPickedVideoModel: S.userPickedVideoModel, resolution: S.resolution,
-        skills: S.selectedSkills.slice(), skillsTouched: S.skillsTouched
+        skills: S.selectedSkills.slice(), skillsTouched: S.skillsTouched, copiedRestart: S.copiedRestart
       });
     }
     var saved = S.drafts.get(id);
     S.drafts.delete(id);
+    S.copiedRestart = saved && saved.copiedRestart;
     S.current = id;
     $("draft").value = saved ? saved.text : "";
     S.assets = saved ? saved.assets : [];
@@ -8259,7 +8289,7 @@ $("sendBtn").onclick = function () { submit(false); };
     S.openThinkings.clear();
     S.pollFailures = 0;
     renderAll(true);
-    pollJob(id, Boolean(j && j.status !== "running" && j.credits_used !== null && j.credits_used !== undefined && hasVideoArtifact(j)), Boolean(j && j.status === "running" && !j.cancel_pending));
+    pollJob(id, Boolean(j && !needsStatusPoll(j) && j.credits_used !== null && j.credits_used !== undefined && hasVideoArtifact(j)), Boolean(j && j.status === "running" && !j.cancel_pending));
   }
 
   function startNewDraft() {
@@ -8306,7 +8336,7 @@ $("sendBtn").onclick = function () { submit(false); };
     if (job) return submit(false, job);
   }
 
-  async function prefillDraftFromJob(job) {
+  async function prefillDraftFromJob(job, restartFrom) {
     if (!job || S.current !== job.session_id || S.sending || S.stopping) return;
     if (job.prompt_compacted) {
       var seq = S.jobOpSeq;
@@ -8349,6 +8379,12 @@ $("sendBtn").onclick = function () { submit(false); };
       S.skillsTouched = true;
     }
     S.assets = copiedAssets;
+    if (restartFrom === job.session_id && !edit && !keepModel && !pickedVideoModel && !pendingSkills &&
+        S.resolution === normRes((job.spec && job.spec.resolution) || S.defaultResolution)) {
+      S.copiedRestart = { sessionId: restartFrom, title: job.title, request: JSON.stringify(creationArgs(promptText)),
+        language: job.spec && job.spec.language, maxCreditCost: job.spec && job.spec.max_credit_cost,
+        names: (job.spec && job.spec.mounted_names) || [] };
+    }
     renderMounted();
     $("draft").value = [promptText, edit].filter(Boolean).join("\n\n");
     autosize();
@@ -8374,7 +8410,7 @@ $("sendBtn").onclick = function () { submit(false); };
 
   function ensureBgPolling() {
     if (S.bgPollTimer) return;
-    function background(j) { return j.session_id !== S.current && j.status === "running"; }
+    function background(j) { return j.session_id !== S.current && needsStatusPoll(j); }
     if (!S.jobs.some(background)) return;
     S.bgPollTimer = setTimeout(async function () {
       var targets = S.jobs.filter(background).slice(0, 3);
@@ -8412,12 +8448,12 @@ $("sendBtn").onclick = function () { submit(false); };
       }
     } catch (err) {
       if (workspace !== S.workspaceSeq) return;
-      if (!archive && err.code === "video/cancel-pending") {
+      if (err.code === "video/cancel-pending") {
         var latest = S.jobs.find(function (j) { return j.session_id === id; });
-        if (latest && latest.status === "running") upsertJob(Object.assign({}, latest, { cancel_pending: true }));
-      } else {
-        showErr(err.message);
+        if (latest) upsertJob(Object.assign({}, latest, { cancel_pending: true }));
+        ensureBgPolling();
       }
+      if (archive || err.code !== "video/cancel-pending") showErr(err.message);
       if (S.current === id) schedulePoll(id, 1400);
       else refreshBackgroundJob(id, false);
     } finally {
@@ -8599,7 +8635,7 @@ var rect = $("shell").getBoundingClientRect();
     ensureBgPolling();
     if (S.current) {
       var j = currentJob();
-      if (j && j.status === "running") schedulePoll(S.current, 1800, false, !j.cancel_pending);
+      if (needsStatusPoll(j)) schedulePoll(S.current, 1800, false, !j.cancel_pending);
       else if (j && isDownloading(j)) schedulePoll(S.current, 1400, true);
       else if (j && j.transcript_compacted) pollJob(S.current, true);
     }

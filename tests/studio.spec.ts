@@ -142,6 +142,7 @@ for (const content of ['text', 'attachments', 'both']) {
     click('#sendBtn')
     await tick()
     check(sends[1].name === 'video_create' && sends[1].prompt === input.value, 'wrong creation payload')
+    check(!sends[1].restart_from, 'an edited brief would abandon the original draft')
     if (attach) {
       check(sends[1].assets[0] === '/local/icon.svg', 'missing copied attachment')
       click('#mountedStrip [data-rm]')
@@ -158,6 +159,45 @@ for (const content of ['text', 'attachments', 'both']) {
     click('#errActions button')
     await tick()
     check(input.value === 'Separate draft' && !get('#mountedStrip [data-rm]'), 'could not open the independent draft')
+  `))
+}
+
+for (const scenario of ['duration', 'video', 'changed duration', 'changed video']) {
+  test('copy from history binds restart confirmation to the original draft (' + scenario + ')', options, t => runStudio(t, `
+    const video = ${scenario.endsWith('video')}
+    const changed = ${scenario.startsWith('changed')}
+    Object.assign(job.spec, video ? { mounted_names: ['clip.mp4'] } : { duration_seconds: 30 })
+    Object.assign(job.spec, { language: 'en', max_credit_cost: '2' })
+    click('[data-open-job="test"]')
+    await tick()
+    failure = { code: 'video/not-ready', recovery: 'restart', restartFrom: job.session_id }
+    click('[data-resume-job], #stageResumeBtn')
+    await tick()
+    click('#errActions button')
+    await tick()
+    check(sends.length === 1 && get('#draft').value === job.prompt, 'copy must wait for Send')
+    if (video) {
+      get('#assetInput').value = changed ? '/local/other.mp4' : '/local/clip.mp4'
+      click('#assetConfirm')
+    } else if (changed) click('[data-dur="10"]')
+    click('[data-open-job="other"]')
+    await tick()
+    click('#newBtn')
+    failure = { code: 'video/network', message: 'Offline' }
+    click('#sendBtn')
+    await tick()
+    const copy = sends.at(-1)
+    check(copy.name === 'video_create' && sends.length === 2, 'copy did not create exactly once')
+    if (changed) {
+      check(!copy.restart_from, 'changed copy still referenced the old session')
+    } else {
+      check(copy.restart_from === job.session_id && copy.title === job.title, 'copy requested a second restart confirmation')
+      check(copy.language === 'en' && copy.max_credit_cost === '2', 'lost the original language or budget')
+      check(video ? copy.assets[0] === '/local/clip.mp4' : copy.duration_seconds === 30, 'changed the recovered creation')
+    }
+    click('#sendBtn')
+    await tick()
+    check(sends.length === 3 && !sends.at(-1).restart_from, 'reused a consumed restart confirmation')
   `))
 }
 
@@ -241,6 +281,31 @@ test('revisions and resumes follow live video settings until explicitly overridd
   check(!('video_model' in sends[3]), 'repeated a consumed edit override')
 `))
 
+test('Studio keeps a pending archive in history and refreshes until the stop settles', options, t => runStudio(t, `
+  const fetch = window.fetch
+  let polls = 0, archives = 0
+  window.fetch = async (url, options) => {
+    const { name, arguments: args } = JSON.parse(options.body)
+    if (name === 'video_cancel' && args.archive) {
+      archives++
+      return Response.json({ structuredContent: { ok: false, error: { code: 'video/cancel-pending', message: 'Pending archive' } } })
+    }
+    if (name === 'video_status') {
+      check(!args.prefer_cache && !args.allow_auto_resume, 'unsafe cancel poll')
+      return Response.json({ structuredContent: { ok: true, value: { ...job, cancel_pending: ++polls === 1 } } })
+    }
+    return fetch(url, options)
+  }
+  const later = window.setTimeout
+  window.setTimeout = (fn, ms, ...args) => later(fn, ms === 1400 || ms === 3000 ? 100 : ms, ...args)
+  const stopping = () => get('[data-open-job="test"]').textContent.includes('Stopping')
+  click('[data-archive-job="test"]')
+  await tick()
+  check(stopping() && get('#errText').textContent.includes('Pending archive'), 'lost pending archive')
+  await new Promise(resolve => later(resolve, 250))
+  check(polls === 2 && archives === 1 && !stopping(), 'did not confirm stop or retried archive automatically')
+`))
+
 test('workbench sends only the explicitly selected video model for its session', options, t => runStudio(t, `
   failure = { code: 'video/http-400', message: 'Rejected', recovery: 'video' }
   async function render() {
@@ -276,6 +341,49 @@ test('workbench sends only the explicitly selected video model for its session',
   click('[data-open-job="test"]')
   await tick()
   check(!('video_model' in await render()), 'navigation retained an applied export override')
+`))
+
+test('Studio asks before sending a new resume with changed settings', options, t => runStudio(t, `
+  failure = { code: 'video/not-ready', message: 'Check the previous request', recovery: 'retry-resume-changed' }
+  click('#videoModelPill')
+  click('[data-vmodel="video_wan"]')
+  click('[data-resume-job], #stageResumeBtn')
+  await tick()
+  const confirm = get('#errActions button')
+  check(sends.length === 1 && !sends[0].retry_with_changes && /new settings/i.test(confirm.textContent), 'missing confirmation')
+  failure = null
+  confirm.click()
+  await tick()
+  check(sends.length === 2 && sends[1].retry_with_changes && !sends[1].retry_resume &&
+    sends[1].resume_only && sends[1].video_model === 'video_wan', 'not a new request with the chosen settings')
+`))
+
+test('a sign-in while staging a skill prevents its upload to the next account', options, t => runStudio(t, `
+  const rpc = window.fetch
+  let release, uploads = 0
+  window.FileReader = class {
+    readAsDataURL() { this.result = 'data:application/zip;base64,ZGF0YQ=='; this.onload() }
+  }
+  window.fetch = async (url, opts) => {
+    const { name } = JSON.parse(opts.body)
+    if (name === 'video_stage_asset') {
+      await new Promise(resolve => { release = resolve })
+      return Response.json({ structuredContent: { ok: true, value: { staged_path: '/local/skill.zip' } } })
+    }
+    if (name === 'video_skill_upload') uploads++
+    return rpc(url, opts)
+  }
+  const picker = get('#skillZipPicker')
+  Object.defineProperty(picker, 'files', { value: [new File(['data'], 'skill.zip')] })
+  picker.onchange()
+  await tick()
+  check(!!release, 'expected a staged upload')
+  get('#patField').value = 'other'
+  click('#authSave')
+  await tick()
+  release()
+  await tick()
+  check(uploads === 0, 'uploaded the previous account’s skill')
 `))
 
 test('resume confirmation resends only the unchanged request after a user click', options, t => runStudio(t, `

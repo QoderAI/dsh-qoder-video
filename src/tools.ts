@@ -539,6 +539,10 @@ export function createQoderVideoTools(
         type: 'boolean',
         description: 'Use with resume_only only after the user checks the idle session and explicitly confirms retrying an unacknowledged resume with unchanged inputs.',
       },
+      retry_with_changes: {
+        type: 'boolean',
+        description: 'Use with resume_only after retry-resume-changed and explicit user confirmation. Sends a new request with the chosen settings. Do not combine with retry_resume.',
+      },
       interrupt: {
         type: 'boolean',
         description: 'When true on a running job, immediately cancel the current long-running shot/step and pivot to the new direction (default false = non-disruptive live steer).',

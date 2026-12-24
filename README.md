@@ -116,7 +116,10 @@
 
 如果发送结果或附件状态无法确认，请先查看原任务，避免重复生成。确认需要另建会话时，可在工作台选择「确认另建会话并发送」，或在原创建命令加上 `--restart-from <session_id>`，DSH 工具对应参数为 `restart_from`。原云端会话不会被取消。
 
-如果「继续生成」未收到回执，请先核对原任务。任务空闲且仍未查到这条消息时，再次点击「继续生成」会提供确认重试选项。确认前请检查是否已生成，避免重复执行。命令行可用 `/qoder-video resume <session_id> --retry-resume`，DSH 工具使用 `resume_only: true` 和 `retry_resume: true`，其他输入应与上次一致。
+如果「继续生成」未收到回执，请先核对原任务是否已经生成，避免重复执行。任务空闲且查不到原消息时，再次点击「继续生成」会提供确认选项。
+
+- 设置未变时，确认后重试原请求。命令行可用 `/qoder-video resume <session_id> --retry-resume`，DSH 工具使用 `resume_only: true` 和 `retry_resume: true`。
+- 若需切换导演、视频模型或技能，先选好新设置，再点击「继续生成」。出现提示后，选择「确认按新设置继续生成」会发送新请求。命令行先运行 `/qoder-video resume <session_id> --model <id>`，核对提示后再加 `--retry-with-changes`。DSH 工具在收到 `retry-resume-changed` 后，保留原指令、附件和刚选定的设置，使用 `resume_only: true` 和 `retry_with_changes: true`。
 
 模型列表为空或加载失败时，可刷新或检查账号配置。遇到限流请稍后重试。若提示需要确认使用通用 Credits，请先在 Qoder 中确认付费，再重新提交。
 

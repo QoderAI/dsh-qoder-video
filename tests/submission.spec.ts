@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import { channel } from 'node:diagnostics_channel'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -180,6 +181,64 @@ for (const history of [false, true]) {
   })
 }
 
+for (const elapsed of [8000, 8500]) {
+  test('archive records the pending stop before waiting for ' + elapsed + ' ms', async t => {
+    const { core, gateway, makeCore } = await setup(t)
+    const { session_id } = (await core.invokeTool('video_create', draft)).value
+    const session = gateway.sessions.get(session_id)!
+    let now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    let reads = 0
+    let pending
+    gateway.intercept = async (method, path) => {
+      if (method === 'GET' && path === '/sessions/' + session_id && ++reads === 1) {
+        pending = (await makeCore().invokeTool('video_list')).value.jobs[0].cancel_pending
+        now += elapsed
+        return { status: 200, body: { id: session_id, status: 'cancelling' } }
+      }
+    }
+    const result = (await core.callTool('video_cancel', { session_id, archive: true, locale: 'en' })).structuredContent
+    assert.equal(pending, true)
+    assert.equal(session.cancelCount, 1)
+    if (elapsed === 8000) {
+      assert(result.ok)
+      assert.deepEqual(result.value, { session_id, status: 'archived', archived: true })
+      assert.equal(reads, 2)
+      assert.equal(session.archived, true)
+    } else {
+      assert(!result.ok && result.error.code === 'video/cancel-pending')
+      assert.match(result.error.message, /archive/i)
+      assert.equal(session.archived, false)
+      assert.equal((await core.invokeTool('video_list')).value.jobs[0].cancel_pending, true)
+      assert.equal((await core.invokeTool('video_status', { session_id })).value.cancel_pending, false)
+    }
+  })
+}
+
+test('cancel and archive report the requested action on gateway errors and timeouts', async t => {
+  const { core, gateway, failFirst } = await setup(t)
+  const { id: session_id } = await failFirst()
+  const fetch = globalThis.fetch
+  let timeoutPath = ''
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+    if (timeoutPath && String(args[0]).endsWith(timeoutPath)) throw new DOMException('timeout', 'AbortError')
+    return fetch(...args)
+  })
+  for (const archive of [false, true]) {
+    const path = archive ? '/archive' : '/cancel'
+    const args = { session_id, archive, locale: 'en' }
+    for (const status of archive ? [503, 0] : [404, 503, 0]) {
+      timeoutPath = status ? '' : path
+      gateway.intercept = (_, url) => url.endsWith(path) ? { status, body: { message: 'private details' } } : undefined
+      const result = (await core.callTool('video_cancel', args)).structuredContent
+      assert(!result.ok)
+      assert.equal(result.error.code, status ? 'video/http-' + status : 'video/timeout')
+      assert.match(result.error.message, archive ? /archive/i : /stop|cancel/i)
+      assert.doesNotMatch(result.error.message, /submit|private details/i)
+    }
+  }
+})
+
 test('archive retains a private draft when a 503 mentions HTTP 404', async t => {
   const { core, gateway, failFirst } = await setup(t)
   const session = await failFirst()
@@ -188,7 +247,11 @@ test('archive retains a private draft when a 503 mentions HTTP 404', async t => 
   const result = await core.callTool('video_cancel', { session_id: session.id, archive: true })
   assert(!result.structuredContent.ok)
   assert.equal(session.archived, false)
-  assert.equal((await core.invokeTool('video_list')).value.jobs[0].prompt, draft.prompt)
+  const [job] = (await core.invokeTool('video_list')).value.jobs
+  assert.equal(job.prompt, draft.prompt)
+  assert.equal(job.cancel_pending, false)
+  await core.invokeTool('video_create', draft)
+  assert.equal(gateway.sessions.size, 1)
 })
 
 for (const tool of ['video_revise', 'video_workbench_export']) {
@@ -229,6 +292,150 @@ test('confirmed legacy resume replays only its last wire format, key and existin
   assert.equal(uploads, 1)
   assert.equal(sends.length, 3)
   assert.deepEqual(sends[1], sends[2])
+})
+
+async function unacknowledgedResume(t: TestContext, settings: Record<string, unknown> = {}) {
+  const { core, gateway, makeCore, homeDir } = await setup(t)
+  const { session_id } = (await core.invokeTool('video_create', { ...draft, model: 'ultimate' })).value
+  await core.invokeTool('video_cancel', { session_id })
+  const session = gateway.sessions.get(session_id)!
+  const args = { session_id, resume_only: true }
+  const sends: { key: string, body: Record<string, any> }[] = []
+  const patches: Record<string, any>[] = []
+  gateway.intercept = (method, path, req) => {
+    if (method !== 'POST') return
+    if (path === '/sessions/' + session_id) patches.push(req.json().agent)
+    if (!path.endsWith('/events')) return
+    assert.equal(typeof req.headers['idempotency-key'], 'string')
+    sends.push({ key: String(req.headers['idempotency-key']), body: req.json() })
+    if (sends.length === 1) return { status: 503, body: {} }
+  }
+  const lost = await core.callTool('video_revise', { ...args, ...settings })
+  assert(!lost.structuredContent.ok && lost.structuredContent.error.code === 'video/http-503')
+  return { core, gateway, makeCore, homeDir, session, args, sends, patches }
+}
+
+test('resume after a reload restores acknowledged skills without reapplying them', async t => {
+  const { makeCore, gateway, args, patches, sends } = await unacknowledgedResume(t, {
+    skills: ['builtin:video-shotcraft'], resolution: '480P',
+  })
+  const reopened = makeCore()
+  const job = (await reopened.invokeTool('video_status', args)).value
+  assert.deepEqual(job.spec.skill_ids, ['builtin:video-shotcraft'])
+  assert.equal(job.spec.resolution, '480P')
+  const prompt = await reopened.callTool('video_revise', args)
+  assert(!prompt.structuredContent.ok && prompt.structuredContent.error.recovery === 'retry-resume')
+  await reopened.invokeTool('video_revise', { ...args, retry_resume: true })
+  assert.equal(gateway.skills.length, 1)
+  assert.equal(patches.length, 1)
+  assert.equal(sends.length, 2)
+  assert.match(JSON.stringify(sends[0]!.body), /video-shotcraft/)
+  assert.match(JSON.stringify(sends[0]!.body), /480P/)
+  assert.deepEqual(sends[1], sends[0])
+})
+
+for (const resolution of ['', '480P']) {
+  test('an older resume restores skill settings with ' + (resolution || 'default resolution'), async t => {
+    const skills = ['builtin:video-shotcraft']
+    const { makeCore, homeDir, args, sends } = await unacknowledgedResume(t, { skills, resolution })
+    const file = join(homeDir, readdirSync(homeDir).find(name => name.startsWith('state-'))!)
+    const state = JSON.parse(readFileSync(file, 'utf8'))
+    const pending = state.jobs[0].pending_revision
+    delete pending.with_skills
+    delete pending.resolution
+    delete pending.file_ids
+    const previous = ['ultimate', 'video_happywan_prime', resolution, skills]
+    pending.settings_hash = createHash('sha256').update(JSON.stringify(previous)).digest('hex')
+    writeFileSync(file, JSON.stringify(state))
+    const reopened = makeCore()
+    if (resolution) assert.equal((await reopened.invokeTool('video_list')).value.jobs[0].spec.resolution, resolution)
+    await reopened.invokeTool('video_revise', { ...args, retry_resume: true })
+    assert.deepEqual(sends[1], sends[0])
+  })
+}
+
+for (const change of [{ model: 'performance' }, { video_model: 'video_wan' }, { skills: ['builtin:video-shotcraft'] }]) {
+  test('resume with a changed ' + Object.keys(change)[0] + ' waits for confirmation and uses a fresh key', async t => {
+    const { core, args, patches, sends, gateway } = await unacknowledgedResume(t)
+    if (change.model) {
+      const intercept = gateway.intercept!
+      gateway.intercept = (method, path, req) => path === '/models'
+        ? { status: 200, body: { data: [{ id: 'ultimate', is_enabled: false }, { id: 'performance', is_enabled: true }] } }
+        : intercept(method, path, req)
+      const inactive = await core.callTool('video_revise', args)
+      assert(!inactive.structuredContent.ok && inactive.structuredContent.error.recovery === 'director')
+    }
+    const requested = { ...args, ...change }
+    const prompt = await core.callTool('video_revise', requested)
+    assert(!prompt.structuredContent.ok && prompt.structuredContent.error.recovery === 'retry-resume-changed')
+    assert(!(await core.callTool('video_revise', { ...requested, retry_resume: true })).structuredContent.ok)
+    assert(!(await core.callTool('video_revise', { ...args, retry_resume: true })).structuredContent.ok)
+    assert(!(await core.callTool('video_revise', { ...requested, resolution: '480P', retry_with_changes: true })).structuredContent.ok)
+    assert.equal(patches.length, 0)
+    assert.equal(gateway.skills.length, 0)
+    assert.equal(sends.length, 1)
+    await core.invokeTool('video_revise', { ...requested, retry_with_changes: true })
+    assert.equal(patches.length, 1)
+    if (change.model) assert.equal(patches[0]!.model, change.model)
+    if (change.video_model) assert.equal(patches[0]!.tools[0].configs[0].model, change.video_model)
+    if (change.skills) assert.equal(patches[0]!.skills[0].skill_id, gateway.skills[0]!.id)
+    assert.equal(sends.length, 2)
+    assert.notEqual(sends[0]!.key, sends[1]!.key)
+  })
+}
+
+test('independent confirmations of the same settings use the same new key', async t => {
+  const { core, args, homeDir, gateway, sends } = await unacknowledgedResume(t)
+  const change = { ...args, model: 'performance' }
+  await assert.rejects(core.invokeTool('video_revise', change), { recovery: 'retry-resume-changed' })
+  // Two clients see the same pending record before either receives a response.
+  const peer = mkdtempSync(join(tmpdir(), 'dsh-resume-'))
+  t.after(() => rmSync(peer, { recursive: true, force: true }))
+  const second = createVideoCore({ homeDir: peer })
+  await second.saveCredential({ token: gateway.token, base_url: gateway.baseURL })
+  const file = readdirSync(homeDir).find(name => name.startsWith('state-'))!
+  writeFileSync(join(peer, file), readFileSync(join(homeDir, file)))
+  const original = gateway.intercept!
+  gateway.intercept = (method, path, req) => {
+    const result = original(method, path, req)
+    return method === 'POST' && path.endsWith('/events') ? { status: 503, body: {} } : result
+  }
+  for (const client of [core, second]) {
+    await assert.rejects(client.invokeTool('video_revise', { ...change, retry_with_changes: true }), { code: 'video/http-503' })
+  }
+  assert.equal(sends.length, 3)
+  assert.notEqual(sends[1]!.key, sends[0]!.key)
+  assert.deepEqual(sends[2], sends[1])
+})
+
+test('a late receipt cancels a changed resume before the new model is applied', async t => {
+  const { core, args, session, sends, patches } = await unacknowledgedResume(t)
+  const change = { ...args, model: 'performance' }
+  const prompt = await core.callTool('video_revise', change)
+  assert(!prompt.structuredContent.ok && prompt.structuredContent.error.recovery === 'retry-resume-changed')
+  session.events.push({ ...sends[0]!.body.events[0], id: 'late' })
+  const retry = await core.callTool('video_revise', { ...change, retry_with_changes: true })
+  assert(!retry.structuredContent.ok && retry.structuredContent.error.code === 'video/revision-received')
+  assert.equal(sends.length, 1)
+  assert.equal(patches.length, 0)
+})
+
+test('a receipt arriving while applying a confirmed model change prevents a duplicate POST', async t => {
+  const { core, args, gateway, session, sends, patches } = await unacknowledgedResume(t)
+  const request = { ...args, model: 'performance' }
+  const prompt = await core.callTool('video_revise', request)
+  assert(!prompt.structuredContent.ok && prompt.structuredContent.error.recovery === 'retry-resume-changed')
+  const intercept = gateway.intercept!
+  gateway.intercept = (method, path, req) => {
+    if (method === 'POST' && path === '/sessions/' + session.id) {
+      session.events.push({ ...sends[0]!.body.events[0], id: 'late' })
+    }
+    return intercept(method, path, req)
+  }
+  const retry = await core.callTool('video_revise', { ...request, retry_with_changes: true })
+  assert(!retry.structuredContent.ok && retry.structuredContent.error.code === 'video/revision-received')
+  assert.equal(sends.length, 1)
+  assert.equal(patches.length, 1)
 })
 
 test('a delayed initial receipt does not block recovery of a later undelivered resume', async t => {
@@ -312,6 +519,19 @@ test('a legacy Wan key can be confirmed without reapplying settings or uploading
   assert.deepEqual(models, ['video_wan', 'video_standard'])
 })
 
+test('a cached transcript cannot hide an unsettled stop after a failed archive', async t => {
+  const { core, gateway } = await setup(t)
+  const { session_id } = (await core.invokeTool('video_create', draft)).value
+  await core.invokeTool('video_cancel', { session_id })
+  gateway.intercept = (method, path) => method === 'GET' && path === '/sessions/' + session_id
+    ? { status: 429, body: {} } : undefined
+  await assert.rejects(core.invokeTool('video_cancel', { session_id, archive: true }))
+  gateway.intercept = undefined
+  assert.equal((await core.invokeTool('video_list')).value.jobs[0].cancel_pending, true)
+  const refreshed = (await core.invokeTool('video_status', { session_id, prefer_cache: true })).value
+  assert.equal(refreshed.cancel_pending, false)
+})
+
 test('archive stops on a rate-limited status read without deleting the draft', async t => {
   const { core, gateway, failFirst } = await setup(t)
   const session = await failFirst()
@@ -379,6 +599,133 @@ test('workbench export forwards the selected video model to the same failed sess
   assert.equal(retry.value.job.spec.video_model, 'video_wan')
   assert.equal(gateway.sessions.size, 1)
   assert.equal(session.postedBodies.length, 1)
+})
+
+test('video_list cannot rebind a different account’s job between session pages', async t => {
+  const { core, gateway, homeDir, connect } = await setup(t)
+  await connect(gateway, 'pt-secondary')
+  const { session_id } = (await core.invokeTool('video_create', draft)).value
+  const file = join(homeDir, readdirSync(homeDir).find(name => name.startsWith('state-'))!)
+  const owner = () => JSON.parse(readFileSync(file, 'utf8')).jobs[0].account_scope
+  const original = owner()
+  await connect(gateway)
+  const calls: string[] = []
+  gateway.intercept = async (_, path, req) => {
+    if (path !== '/sessions') return
+    calls.push(req.headers.authorization!)
+    if (!req.query.has('after_id')) {
+      await connect(gateway, 'pt-secondary')
+      return { status: 200, body: { data: [{ id: 'page-one' }], has_more: true } }
+    }
+    return { status: 200, body: { data: [{ id: session_id }] } }
+  }
+  await assert.rejects(core.invokeTool('video_list'), { code: 'video/connection-changed' })
+  assert.deepEqual(calls, ['Bearer ' + gateway.token])
+  assert.equal(owner(), original)
+})
+
+test('video_list discards credit hydration completed after a connection change', async t => {
+  const { core, gateway, homeDir, connect } = await setup(t)
+  const { session_id } = (await core.invokeTool('video_create', draft)).value
+  gateway.intercept = async (_, path, req) => {
+    if (path !== '/sessions' || req.query.get('limit') !== '60') return
+    await connect(gateway, 'pt-secondary')
+    return { status: 200, body: { data: [{ id: session_id, total_credits: 987 }] } }
+  }
+  await assert.rejects(core.invokeTool('video_list'), { code: 'video/connection-changed' })
+  const file = join(homeDir, readdirSync(homeDir).find(name => name.startsWith('state-'))!)
+  assert.notEqual(JSON.parse(readFileSync(file, 'utf8')).jobs[0].credits_used, 987)
+})
+
+for (const change of [true, false]) {
+  test('skill version upload after a 409 ' + (change ? 'stops on account change' : 'works for the same account'), async t => {
+    const { core, gateway, homeDir, connect } = await setup(t)
+    const file = join(homeDir, 'SKILL.md')
+    writeFileSync(file, '---\nname: demo-skill\ndescription: Test skill\n---\nTest')
+    const calls: string[] = []
+    gateway.intercept = async (method, path, req) => {
+      if (!path.startsWith('/skills')) return
+      calls.push(method + ' ' + path + ' ' + req.headers.authorization)
+      if (method === 'POST' && path === '/skills') {
+        if (change) await connect(gateway, 'pt-secondary')
+        return { status: 409, body: { message: 'already exists' } }
+      }
+      if (method === 'GET') return { status: 200, body: { data: [{ id: 'same-name', name: 'demo-skill' }] } }
+      return { status: 200, body: { version: '2' } }
+    }
+    const result = (await core.callTool('video_skill_upload', { path: file, locale: 'en' })).structuredContent
+    if (change) {
+      assert(!result.ok && result.error.code === 'video/connection-changed' && result.error.recovery === 'account')
+      assert.match(result.error.message, /account/i)
+    } else assert(result.ok)
+    const expected = ['POST /skills']
+    if (!change) expected.push('GET /skills', 'POST /skills/same-name/versions')
+    assert.deepEqual(calls, expected.map(call => call + ' Bearer ' + gateway.token))
+  })
+}
+
+for (const tool of ['video_workbench_save', 'video_download']) {
+  test(tool + ' binds the shared profile before its first lookup', async t => {
+    const { makeCore, core, connect, gateway } = await setup(t)
+    const { session_id } = (await core.invokeTool('video_create', draft)).value
+    const release = Promise.withResolvers<null>()
+    const second = makeCore(() => release.promise)
+    const pending = second.invokeTool(tool, { session_id, project: {} })
+    await connect(gateway, 'pt-secondary')
+    release.resolve(null)
+    await assert.rejects(pending, { code: 'video/connection-changed' })
+  })
+}
+
+test('a media range request cannot refresh a signed URL under the next account', async t => {
+  const { core, gateway, connect } = await setup(t)
+  const { session_id } = (await core.invokeTool('video_create', draft)).value
+  gateway.completeSessionWithDeliverables(session_id)
+  const { artifacts } = (await core.invokeTool('video_status', { session_id })).value
+  gateway.failNextPresigned403 = true
+  const calls: string[] = []
+  gateway.intercept = async (_, path, req) => {
+    if (!path.endsWith('/content')) return
+    calls.push(req.headers.authorization!)
+    if (calls.length === 1) await connect(gateway, 'pt-secondary')
+    return undefined
+  }
+  const req = new Request('http://localhost' + artifacts[0].media_url, { headers: { Range: 'bytes=0-2' } })
+  const response = await core.serveMediaFetch(req)
+  assert.equal(response.status, 403)
+  assert.deepEqual(calls, ['Bearer ' + gateway.token])
+})
+
+test('queued background downloads never sign files using the next account', async t => {
+  const { core, gateway, homeDir, connect } = await setup(t)
+  const { session_id } = (await core.invokeTool('video_create', draft)).value
+  gateway.completeSessionWithDeliverables(session_id)
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const calls: string[] = []
+  gateway.intercept = async (_, path, req) => {
+    if (!path.endsWith('/content')) return
+    calls.push(req.headers.authorization!)
+    if (calls.length === 2) held.resolve()
+    await release.promise
+    return undefined
+  }
+  const args = { session_id, dir: join(homeDir, 'out') }
+  const timeout = AbortSignal.timeout(5000)
+  try {
+    await core.invokeTool('video_download', { ...args, background: true })
+    await Promise.race([held.promise, new Promise((_, reject) => {
+      timeout.addEventListener('abort', () => reject(timeout.reason), { once: true })
+    })])
+    await connect(gateway, 'pt-secondary')
+  } finally { release.resolve() }
+  // Wait for all three transfers, including the one queued behind both occupied slots.
+  const file = join(homeDir, readdirSync(homeDir).find(name => name.startsWith('state-'))!)
+  while (JSON.parse(readFileSync(file, 'utf8')).jobs[0].downloads.length < 3) {
+    timeout.throwIfAborted()
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.deepEqual(calls, Array(2).fill('Bearer ' + gateway.token))
 })
 
 test('releases the async credential store after both success and failure', async t => {
@@ -501,6 +848,35 @@ test('confirms cancellation on an unsent session and allows a later resume', asy
   await core.invokeTool('video_revise', { ...args, resume_only: true, video_model: 'video_wan' })
   assert.equal(session.postedBodies.length, 1)
 })
+
+for (const video of [false, true]) {
+  test('history restarts a lost first message with ' + (video ? 'the same video' : 'the displayed default duration'), async t => {
+    const { core, gateway, homeDir } = await setup(t)
+    const path = join(homeDir, 'clip.mp4')
+    if (video) writeFileSync(path, 'original')
+    const args = { ...draft, assets: video ? [path] : [] }
+    gateway.intercept = (method, url) => method === 'POST' && url.endsWith('/events') ? { status: 503, body: {} } : undefined
+    assert(!(await core.callTool('video_create', args)).structuredContent.ok)
+    gateway.intercept = undefined
+    const [session] = gateway.sessions.values()
+    assert(session)
+    const job = (await core.invokeTool('video_status', { session_id: session.id })).value
+    const resume = (await core.callTool('video_revise', { session_id: session.id, resume_only: true })).structuredContent
+    assert(!resume.ok && resume.error.recovery === 'restart' && resume.error.restartFrom === session.id)
+    const copy = { ...args, duration_seconds: job.spec.duration_seconds, restart_from: resume.error.restartFrom }
+    assert(!(await core.callTool('video_create', { ...copy, restart_from: 'different-session' })).structuredContent.ok)
+    assert.equal(gateway.sessions.size, 1)
+    if (video) {
+      writeFileSync(path, 'changed')
+      assert(!(await core.callTool('video_create', copy)).structuredContent.ok)
+      assert.equal(gateway.sessions.size, 1)
+      writeFileSync(path, 'original')
+    } else assert.equal(copy.duration_seconds, 15)
+    await core.invokeTool('video_create', copy)
+    assert.equal(gateway.sessions.size, 2)
+    assert.equal(session.postedBodies.length + session.cancelCount, 0)
+  })
+}
 
 test('only abandons an unverifiable draft on explicit request', async t => {
   const { core, gateway, failFirst } = await setup(t)
@@ -715,6 +1091,7 @@ test('public schemas cover the fields Studio sends and retain optional auth resu
   assert.deepEqual(JSON.parse(list).sort(), locale.sort())
   assert(definitions.find(t => t.name === 'video_create')!.inputSchema.properties.restart_from)
   assert(definitions.find(t => t.name === 'video_revise')!.inputSchema.properties.retry_resume)
+  assert(definitions.find(t => t.name === 'video_revise')!.inputSchema.properties.retry_with_changes)
   assert(definitions.find(t => t.name === 'video_workbench_export')!.inputSchema.properties.video_model)
 })
 

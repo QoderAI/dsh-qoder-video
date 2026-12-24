@@ -440,6 +440,39 @@ describe('Director selection across Studio RPC, DSH tools and slash commands', (
     }
   })
 
+  it('confirms a new resume with a different director via the command and DSH tool', async t => {
+    const { gateway, exec, command } = await setup(t, { model: 'ultimate' })
+    for (const mode of ['command', 'tool']) {
+      const { sessionId } = await exec('video_create', { prompt: mode })
+      await exec('video_cancel', { session_id: sessionId })
+      const keys: unknown[] = []
+      const requests: unknown[] = []
+      gateway.intercept = (method, path, req) => {
+        if (method === 'POST' && path.endsWith('/events')) {
+          requests.push(req.json())
+          keys.push(req.headers['idempotency-key'])
+          if (keys.length === 1) return { status: 503, body: {} }
+        }
+      }
+      if (mode === 'command') {
+        const input = 'resume ' + sessionId
+        assert.equal((await command(input)).kind, 'error')
+        assert.equal((await command(input + ' --model performance')).kind, 'error')
+        assert.equal((await command(input + ' --model performance --retry-with-changes')).kind, 'success')
+      } else {
+        const args = { session_id: sessionId, resume_only: true }
+        await assert.rejects(exec('video_revise', args))
+        const changed = { ...args, model: 'performance' }
+        await assert.rejects(exec('video_revise', changed))
+        await exec('video_revise', { ...changed, retry_with_changes: true })
+      }
+      assert.equal(keys.length, 2)
+      assert(keys[0] && keys[1] && keys[0] !== keys[1])
+      assert.deepEqual(requests[1], requests[0])
+      gateway.intercept = undefined
+    }
+  })
+
   it('requires a choice for an older session with no known director before interrupting it', async t => {
     const { gateway, rpc } = await setup(t)
     const writes: string[] = []
