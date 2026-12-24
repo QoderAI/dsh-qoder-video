@@ -17,6 +17,7 @@ const USAGE = [
   '  /qoder-video create [--res 720P|1080P|480P] [--ratio 16:9|9:16|1:1] [--vmodel <id>] [--model <id>] [--restart-from <session_id>] [--fps 24|30|60] [--asset <path>] [--shotcraft] <brief>',
   '  /qoder-video list [limit]                                    list recent video jobs in current workspace',
   '  /qoder-video revise <session_id> [--model <id>] [--interrupt|--resume] [instruction] live-steer, interrupt, resume, or revise a video job',
+  '  /qoder-video resume <session_id> [--retry-resume] [instruction] confirm a retry only after checking an idle session',
   '  /qoder-video download <session_id> [dir] [--file <id>] [--retry] download MP4, cover & source archive locally',
   '  /qoder-video cancel <session_id> [--archive]                 stop a running job (or archive & remove)',
   '  /qoder-video models [--refresh]                              list available VideoGen & director models',
@@ -197,12 +198,14 @@ export function qoderVideoCommand(core: VideoCoreInstance): CommandDefinition {
             }
             let interrupt = false
             let resumeOnly = sub === 'resume'
+            let retryResume = false
             let model: string | undefined
             const instrTokens: string[] = []
             for (let i = 1; i < rest.length; i++) {
               const tok = rest[i]!
               if (tok === '--interrupt' || tok === '-i') interrupt = true
               else if (tok === '--resume' || tok === '-r') resumeOnly = true
+              else if (tok === '--retry-resume') retryResume = true
               else if (tok === '--model') {
                 model = rest[++i]
                 if (!model || model.startsWith('--')) return { kind: 'error', text: 'Expected a director ID after --model.' }
@@ -220,6 +223,7 @@ export function qoderVideoCommand(core: VideoCoreInstance): CommandDefinition {
               interrupt,
               ...(model ? { model } : {}),
               ...(resumeOnly ? { resume_only: true } : {}),
+              ...(retryResume ? { retry_resume: true } : {}),
             })
             return { kind: 'success', text }
           }

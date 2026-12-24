@@ -415,6 +415,31 @@ describe('Director selection across Studio RPC, DSH tools and slash commands', (
     assert.equal(gateway.sessions.get(job.sessionId)?.agentPatch?.model, 'other')
   })
 
+  it('supports confirmed resume retries in both slash commands and DSH tools', async t => {
+    const { gateway, exec, command } = await setup(t)
+    for (const mode of ['command', 'tool']) {
+      const { sessionId } = await exec('video_create', { prompt: mode })
+      await exec('video_cancel', { session_id: sessionId })
+      let posts = 0
+      gateway.intercept = (method, path) => {
+        if (method === 'POST' && path.endsWith('/events') && ++posts === 1) return { status: 503, body: {} }
+      }
+      if (mode === 'command') {
+        const input = 'resume ' + sessionId
+        assert.equal((await command(input)).kind, 'error')
+        assert.equal((await command(input)).kind, 'error')
+        assert.equal((await command(input + ' --retry-resume')).kind, 'success')
+      } else {
+        const args = { session_id: sessionId, resume_only: true }
+        await assert.rejects(exec('video_revise', args))
+        await assert.rejects(exec('video_revise', args))
+        await exec('video_revise', { ...args, retry_resume: true })
+      }
+      assert.equal(posts, 2)
+      gateway.intercept = undefined
+    }
+  })
+
   it('requires a choice for an older session with no known director before interrupting it', async t => {
     const { gateway, rpc } = await setup(t)
     const writes: string[] = []

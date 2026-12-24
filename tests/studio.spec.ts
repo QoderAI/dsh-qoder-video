@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -13,33 +13,41 @@ const chrome = [
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].find(path => path && existsSync(path))
 
-test('Studio preserves failed drafts across navigation and same-account sign-in only', {
-  skip: chrome ? false : 'Set CHROME_BIN to a local Chromium executable',
-}, async t => {
+const options = { skip: chrome ? false : 'Set CHROME_BIN to a local Chromium executable' }
+
+async function runStudio(t: TestContext, actions: string) {
   const temp = mkdtempSync(join(tmpdir(), 'dsh-studio-'))
   t.after(() => rmSync(temp, { recursive: true, force: true }))
   const path = join(temp, 'studio.html')
   const html = readFileSync(new URL('../app.html', import.meta.url), 'utf8')
   const fixture = `<script>
-    const job = { session_id: 'test', title: 'Original', status: 'failed', artifacts: [],
+    const job = { session_id: 'test', title: 'Original', prompt: 'Original brief', status: 'failed', artifacts: [],
       spec: { model: 'ultimate', video_model: 'video_happywan_prime' } }
+    const other = { ...job, session_id: 'other', title: 'Another job' }
     const models = [{ id: 'ultimate' }, { id: 'performance' }]
     const sends = []
-    let reads = 0
+    let reads = 0, failure
     window.fetch = async (_, options) => {
       const { name, arguments: args } = JSON.parse(options.body)
       if (name === 'video_models') reads++
-      if (name === 'video_revise' || name === 'video_workbench_export') {
+      if (name === 'video_create' || name === 'video_revise' || name === 'video_workbench_export') {
         sends.push({ name, ...args })
-        const error = sends.length === 1
+        if (failure === null) {
+          const target = args.session_id === other.session_id ? other : job
+          if (args.video_model) target.spec = { ...target.spec, video_model: args.video_model }
+          const value = name === 'video_workbench_export' ? { job: target } : target
+          return Response.json({ structuredContent: { ok: true, value } })
+        }
+        const error = failure || (sends.length === 1
           ? { code: 'video/director-catalog', recovery: 'director', message: 'Offline' }
-          : { code: 'video/bad-asset', message: "Field 'model' must reference an available model.mp4" }
+          : { code: 'video/bad-asset', message: "Field 'model' must reference an available model.mp4" })
         return Response.json({ structuredContent: { ok: false, error } })
       }
-      const value = name === 'open_video_studio' ? { jobs: [job], models, auth: {configured:true} }
+      const value = name === 'open_video_studio' ? { jobs: [job, other], models, auth: {configured:true} }
         : name === 'video_auth' ? { configured:true, same_connection: args.token === 'same' }
         : name === 'video_workbench_load' ? { project: { tracks:[], fps:30, totalFrames:60, width:1280, height:720 } }
-        : name === 'video_models' ? { models } : name === 'video_list' ? { jobs:[] } : job
+        : name === 'video_models' ? { models } : name === 'video_list' ? { jobs:[] }
+        : args.session_id === other.session_id ? other : job
       return Response.json({ structuredContent: { ok:true, value } })
     }
     window.addEventListener('load', async () => {
@@ -49,6 +57,23 @@ test('Studio preserves failed drafts across navigation and same-account sign-in 
       const check = (condition, why) => { if (!condition) throw new Error(why) }
       try {
         await tick()
+        ${actions}
+        document.documentElement.dataset.check = 'passed'
+      } catch (e) {
+        document.documentElement.dataset.check = e.message
+      }
+    })
+  </script>`
+  writeFileSync(path, html.replace('</head>', fixture + '</head>'))
+  const { stdout } = await promisify(execFile)(chrome!, [
+    '--headless', '--disable-background-networking', '--no-first-run', '--disable-extensions',
+    '--user-data-dir=' + join(temp, 'profile'), '--virtual-time-budget=1800', '--dump-dom',
+    pathToFileURL(path).href + '?host=dsh&lang=en',
+  ], { timeout: 20_000, maxBuffer: 2_000_000 })
+  assert.equal(stdout.match(/data-check="([^"]+)"/)?.[1], 'passed')
+}
+
+test('Studio preserves failed drafts across navigation and same-account sign-in only', options, t => runStudio(t, `
         click('#videoModelPill')
         click('[data-vmodel="video_wan"]')
         click('[data-resume-job], #stageResumeBtn')
@@ -93,17 +118,193 @@ test('Studio preserves failed drafts across navigation and same-account sign-in 
         click('#authSave')
         await tick()
         check(!get('#styleField').value && !get('#draft').value && !get('#mountedStrip').textContent.includes('icon.svg'), 'shared draft')
-        document.documentElement.dataset.check = 'passed'
-      } catch (e) {
-        document.documentElement.dataset.check = e.message
-      }
-    })
-  </script>`
-  writeFileSync(path, html.replace('</head>', fixture + '</head>'))
-  const { stdout } = await promisify(execFile)(chrome!, [
-    '--headless', '--disable-background-networking', '--no-first-run', '--disable-extensions',
-    '--user-data-dir=' + join(temp, 'profile'), '--virtual-time-budget=1800', '--dump-dom',
-    pathToFileURL(path).href + '?host=dsh&lang=en',
-  ], { timeout: 20_000, maxBuffer: 2_000_000 })
-  assert.equal(stdout.match(/data-check="([^"]+)"/)?.[1], 'passed')
-})
+`))
+
+for (const content of ['text', 'attachments', 'both']) {
+  test('copy to a new draft preserves ' + content + ' without overwriting another draft', options, t => runStudio(t, `
+    failure = { code: 'video/not-ready', message: 'Check the previous session', recovery: 'restart', restartFrom: job.session_id }
+    const edit = '${content}' === 'attachments' ? '' : 'Pending edit'
+    const attach = '${content}' !== 'text'
+    const attached = () => !!get('#mountedStrip [data-rm]')
+    const input = get('#draft')
+    input.value = edit
+    input.dispatchEvent(new Event('input'))
+    if (attach) {
+      get('#assetInput').value = '/local/icon.svg'
+      click('#assetConfirm')
+    }
+    click('#sendBtn')
+    await tick()
+    click('#errActions button')
+    await tick()
+    check(input.value === [job.prompt, edit].filter(Boolean).join('\\n\\n'), 'did not copy the original and pending text')
+    check(sends.length === 1, 'copy sent without confirmation')
+    click('#sendBtn')
+    await tick()
+    check(sends[1].name === 'video_create' && sends[1].prompt === input.value, 'wrong creation payload')
+    if (attach) {
+      check(sends[1].assets[0] === '/local/icon.svg', 'missing copied attachment')
+      click('#mountedStrip [data-rm]')
+    }
+    input.value = 'Separate draft'
+    click('[data-open-job="test"]')
+    await tick()
+    check(input.value === edit && attached() === attach, 'original draft was changed')
+    click('#sendBtn')
+    await tick()
+    click('#errActions button')
+    await tick()
+    check(input.value === edit && attached() === attach, 'overwrote the source during a conflict')
+    click('#errActions button')
+    await tick()
+    check(input.value === 'Separate draft' && !get('#mountedStrip [data-rm]'), 'could not open the independent draft')
+  `))
+}
+
+for (const choice of ['video', 'director', 'skill', 'inherited']) {
+  test('copy handles a choice-only draft (' + choice + ')', options, t => runStudio(t, `
+    failure = { code: 'video/not-ready', recovery: 'restart', restartFrom: job.session_id }
+    const choice = '${choice}'
+    function chooseDirector() {
+      click('#modelPill')
+      click('[data-pick-model="performance"]')
+    }
+    if (choice === 'inherited') chooseDirector()
+    click('#newBtn')
+    if (choice === 'video') {
+      click('#videoModelPill')
+      click('[data-vmodel="auto"]')
+    } else if (choice === 'director') chooseDirector()
+    else if (choice === 'skill') {
+      click('#skillPill')
+      click('[data-toggle-skill="builtin:video-shotcraft"]')
+    } else check(get('#modelPillText').textContent === 'performance', 'missing inherited director')
+    click('[data-open-job="test"]')
+    await tick()
+    const input = get('#draft')
+    input.value = 'An edit'
+    input.dispatchEvent(new Event('input'))
+    click('#sendBtn')
+    await tick()
+    click('#errActions button')
+    await tick()
+    if (choice === 'inherited') {
+      check(input.value === job.prompt + '\\n\\nAn edit', 'inherited director blocked copy')
+    } else {
+      check(input.value === 'An edit', 'overwrote a selection-only draft')
+      click('#errActions button')
+      await tick()
+      check(!input.value, 'did not open the existing draft')
+      input.value = 'Another brief'
+      input.dispatchEvent(new Event('input'))
+      click('#sendBtn')
+      await tick()
+      const created = sends[1]
+      check(created.name === 'video_create' && created.prompt === input.value, 'wrong draft')
+      if (choice === 'video') check(created.video_model === 'auto', 'lost video selection')
+      if (choice === 'director') check(created.model === 'performance', 'lost director')
+      if (choice === 'skill') check(created.skills[0] === 'builtin:video-shotcraft', 'lost skill')
+    }
+  `))
+}
+
+test('revisions and resumes follow live video settings until explicitly overridden', options, t => runStudio(t, `
+  click('[data-resume-job], #stageResumeBtn')
+  await tick()
+  check(sends[0].resume_only && !('video_model' in sends[0]), 'implicit quick resume model')
+  job.status = 'done'
+  job.spec = { ...job.spec, video_model: 'video_wan' }
+  click('[data-open-job="test"]')
+  await tick()
+  check(get('#videoModelPillText').textContent === 'Wan 3.0', 'ignored a live change')
+  const input = get('#draft')
+  input.value = 'An edit'
+  input.dispatchEvent(new Event('input'))
+  click('#sendBtn')
+  await tick()
+  check(sends[1].name === 'video_revise' && !sends[1].resume_only && !('video_model' in sends[1]), 'implicit edit model')
+  click('#videoModelPill')
+  click('[data-vmodel="auto"]')
+  click('[data-open-job="other"]')
+  await tick()
+  click('[data-open-job="test"]')
+  await tick()
+  check(get('#videoModelPillText').textContent === 'Auto', 'refresh overwrote explicit auto')
+  failure = null
+  click('#sendBtn')
+  await tick()
+  check(sends[2].video_model === 'auto', 'lost explicit auto')
+  input.value = 'Next edit'
+  input.dispatchEvent(new Event('input'))
+  click('#sendBtn')
+  await tick()
+  check(!('video_model' in sends[3]), 'repeated a consumed edit override')
+`))
+
+test('workbench sends only the explicitly selected video model for its session', options, t => runStudio(t, `
+  failure = { code: 'video/http-400', message: 'Rejected', recovery: 'video' }
+  async function render() {
+    click('#tabWorkbench')
+    await tick()
+    click('#wbExportBtn')
+    await tick()
+    return sends.at(-1)
+  }
+  check(!('video_model' in await render()), 'sent an implicit override')
+  click('#errActions button')
+  click('[data-vmodel="video_wan"]')
+  check((await render()).video_model === 'video_wan', 'did not export with Wan 3.0')
+  click('#errActions button')
+  click('[data-vmodel="auto"]')
+  click('[data-open-job="other"]')
+  await tick()
+  const unrelated = await render()
+  check(unrelated.session_id === 'other' && !('video_model' in unrelated), 'video model leaked across sessions')
+  click('[data-open-job="test"]')
+  await tick()
+  failure = null
+  check((await render()).video_model === 'auto', 'lost the explicit auto selection')
+  check(!('video_model' in await render()), 'repeated a consumed model override')
+  click('#videoModelPill')
+  click('[data-vmodel="video_wan"]')
+  click('#tabWorkbench')
+  await tick()
+  click('#wbExportBtn')
+  click('[data-open-job="other"]')
+  await tick()
+  check(sends.at(-1).video_model === 'video_wan', 'export was not submitted')
+  click('[data-open-job="test"]')
+  await tick()
+  check(!('video_model' in await render()), 'navigation retained an applied export override')
+`))
+
+test('resume confirmation resends only the unchanged request after a user click', options, t => runStudio(t, `
+  failure = { code: 'video/not-ready', message: 'Check receipt before retrying', recovery: 'retry-resume' }
+  const input = get('#draft')
+  input.value = 'Unsent text'
+  input.dispatchEvent(new Event('input'))
+  click('[data-resume-job], #stageResumeBtn')
+  await tick()
+  check(sends.length === 1 && !sends[0].retry_resume, 'retried automatically')
+  click('#errActions button')
+  await tick()
+  check(sends.length === 2 && sends[1].retry_resume && sends[1].resume_only &&
+    sends[1].instruction === sends[0].instruction && input.value === 'Unsent text', 'quick resume retry changed payload')
+  click('#sendBtn')
+  await tick()
+  const confirm = get('#errActions button')
+  input.value = 'Changed text'
+  confirm.click()
+  await tick()
+  check(sends.length === 3 && input.value === 'Changed text', 'sent a changed draft')
+  click('#sendBtn')
+  await tick()
+  click('#errActions button')
+  await tick()
+  check(sends.length === 5 && sends[4].retry_resume && sends[4].instruction === 'Changed text', 'lost manual edit')
+  const stale = get('#errActions button')
+  click('[data-open-job="other"]')
+  stale.click()
+  await tick()
+  check(sends.length === 5, 'confirmed another session')
+`))

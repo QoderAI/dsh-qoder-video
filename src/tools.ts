@@ -535,6 +535,10 @@ export function createQoderVideoTools(
         type: 'boolean',
         description: 'When true, resume a failed or cancelled session in place only if it is idle, reusing completed shots in `/data/work` (do not combine with `interrupt: true`).',
       },
+      retry_resume: {
+        type: 'boolean',
+        description: 'Use with resume_only only after the user checks the idle session and explicitly confirms retrying an unacknowledged resume with unchanged inputs.',
+      },
       interrupt: {
         type: 'boolean',
         description: 'When true on a running job, immediately cancel the current long-running shot/step and pivot to the new direction (default false = non-disruptive live steer).',
