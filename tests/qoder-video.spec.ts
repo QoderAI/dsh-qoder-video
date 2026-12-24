@@ -369,12 +369,13 @@ describe('dsh-qoder-video offline Demo Mode', () => {
 })
 
 describe('Director selection across Studio RPC, DSH tools and slash commands', () => {
-  async function setup(t: import('node:test').TestContext, model?: string) {
+  async function setup(t: import('node:test').TestContext, options: { model?: string; interactive?: boolean } = {}) {
+    const { model, interactive } = options
     const homeDir = mkdtempSync(join(tmpdir(), 'dsh-director-'))
     const gateway = await startMockVideoGateway()
     const harness = await bootHarness({
-      baseURL: gateway.baseURL, homeDir, pluginRoot: REPO_ROOT, ...(model ? { model } : {}),
-    }, { QODER_PAT: gateway.token })
+      homeDir, pluginRoot: REPO_ROOT, ...(interactive ? {} : { baseURL: gateway.baseURL }), ...(model ? { model } : {}),
+    }, interactive ? {} : { QODER_PAT: gateway.token })
     t.after(async () => {
       await harness.stop()
       await gateway.close()
@@ -389,11 +390,12 @@ describe('Director selection across Studio RPC, DSH tools and slash commands', (
     }
     const command = (rawInput: string) => harness.commands.registered.get('qoder-video')!
       .handler({ rawInput, signal: AbortSignal.timeout(15_000) } as any) as any
+    if (interactive) await rpc('video_auth', { token: gateway.token, base_url: gateway.baseURL })
     return { gateway, rpc, command, exec: harness.execTool }
   }
 
   it('resolves an omitted model at send time and checks old sessions before cancellation', async t => {
-    const { gateway, rpc, exec, command } = await setup(t, 'stale-config')
+    const { gateway, rpc, exec, command } = await setup(t, { model: 'stale-config' })
     const writes: string[] = []
     let catalog: unknown = { data: [{ id: 'initial' }] }
     gateway.intercept = (method, path) => {
@@ -435,6 +437,335 @@ describe('Director selection across Studio RPC, DSH tools and slash commands', (
     assert.ok(!(await save(other)).same_connection)
   })
 
+  it('stops before provisioning when credentials change during director preflight', async t => {
+    const { gateway, rpc } = await setup(t, { interactive: true })
+    const other = await startMockVideoGateway('pt-other-account')
+    t.after(() => other.close())
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const writes: string[] = []
+    other.intercept = (method, path) => {
+      if (method !== 'GET') writes.push(path)
+    }
+    gateway.intercept = async (_, path) => {
+      if (path === '/models') {
+        started.resolve()
+        await release.promise
+      }
+    }
+    const pending = rpc('video_create', { prompt: 'Private brief', assets: [join(REPO_ROOT, 'icon.svg')] })
+    await started.promise
+    try {
+      const switched = await rpc('video_auth', { token: other.token, base_url: other.baseURL })
+      assert.equal(switched.structuredContent.value.base_url, other.baseURL)
+    } finally {
+      release.resolve()
+    }
+    const response = await pending
+    assert.deepEqual(writes, [])
+    assert.equal(gateway.sessions.size + gateway.files.size, 0)
+    assert.equal(response.structuredContent.error.recovery, 'account')
+    assert.equal((await rpc('video_create', { prompt: 'New account' })).structuredContent.ok, true)
+    assert.equal(other.sessions.size, 1)
+  })
+
+  it('keeps an unsent local brief private when another token can see the same cloud session', async t => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'dsh-unsent-'))
+    const gateway = await startMockVideoGateway('pt-original', ['pt-other'])
+    t.after(async () => {
+      await gateway.close()
+      rmSync(homeDir, { recursive: true, force: true })
+    })
+    const core = plugin.createVideoCore({ homeDir })
+    const connect = (token: string) => core.saveCredential({ token, base_url: gateway.baseURL })
+    await connect(gateway.token)
+    gateway.intercept = (method, path) => method === 'POST' && /^\/sessions\/[^/]+$/.test(path)
+      ? { status: 400, body: { error: { message: 'invalid video model key' } } } : undefined
+    await core.callTool('video_create', { prompt: 'Private brief' })
+    gateway.intercept = undefined
+    const [session] = gateway.sessions.values()
+    session!.status = 'idle'
+    await connect('pt-other')
+    assert.equal((await core.invokeTool('video_list')).value.jobs.length, 0)
+    const retry = await core.callTool('video_revise', { session_id: session!.id, resume_only: true, video_model: 'video_wan' })
+    assert.equal(retry.structuredContent.ok, false)
+    assert.doesNotMatch(JSON.stringify(retry), /Private brief/)
+    assert.equal(session!.postedBodies.length, 0)
+    await connect(gateway.token)
+    assert.equal((await core.invokeTool('video_list')).value.jobs[0].prompt, 'Private brief')
+  })
+
+  it('detects sign-in during the first asynchronous host credential read', async t => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'dsh-auth-change-'))
+    const gateway = await startMockVideoGateway()
+    const other = await startMockVideoGateway('pt-other-account')
+    t.after(async () => {
+      await Promise.all([gateway.close(), other.close()])
+      rmSync(homeDir, { recursive: true, force: true })
+    })
+    const release = Promise.withResolvers<void>()
+    let delay = false
+    const core = plugin.createVideoCore({
+      homeDir,
+      async resolveHostAuth() {
+        if (delay) await release.promise
+        return null
+      },
+    })
+    await core.saveCredential({ token: gateway.token, base_url: gateway.baseURL })
+    delay = true
+    const pending = core.callTool('video_create', { prompt: 'Private brief' })
+    delay = false
+    await core.saveCredential({ token: other.token, base_url: other.baseURL })
+    release.resolve()
+    const result = await pending
+    assert.equal(other.sessions.size + other.environments.length + other.agents.length, 0)
+    assert.equal(result.structuredContent.ok, false)
+  })
+
+  it('does not exchange the original service key at a different endpoint on a 401 retry', async t => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'dsh-exchange-'))
+    t.after(() => rmSync(homeDir, { recursive: true, force: true }))
+    let openapi = 'https://first.corp.example'
+    const core = plugin.createVideoCore({
+      homeDir,
+      configuredVpcEndpoint: () => 'https://tenant.corp.example',
+      configuredVpcApiEndpoint: () => 'https://api.tenant.corp.example',
+      configuredVpcOpenapiEndpoint: () => openapi,
+      resolveHostAuth: async () => ({ token: 'sk-test', kind: 'sa_key', priority: 'config' }),
+    })
+    const exchanges: string[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      if (url.endsWith('/exchange')) {
+        exchanges.push(new URL(url).origin)
+        return Response.json({ access_token: 'test-bearer' })
+      }
+      openapi = 'https://other.corp.example'
+      return Response.json({}, { status: 401 })
+    })
+    const result = await core.callTool('video_create', { prompt: 'Original' })
+    assert.deepEqual(exchanges, ['https://first.corp.example'])
+    assert.equal(result.structuredContent.ok, false)
+    if (!result.structuredContent.ok) assert.equal(result.structuredContent.error.code, 'video/connection-changed')
+  })
+
+  it('stops a revision when the workspace changes between a file upload and its mount', async t => {
+    const { gateway, rpc } = await setup(t)
+    const id = (await rpc('video_create', { prompt: 'Original' })).structuredContent.value.session_id
+    const previous = process.env.QCA_INNER_BIZ
+    t.after(() => {
+      if (previous === undefined) delete process.env.QCA_INNER_BIZ
+      else process.env.QCA_INNER_BIZ = previous
+    })
+    gateway.intercept = (_, path) => {
+      if (path === '/files') process.env.QCA_INNER_BIZ = 'other-workspace'
+    }
+    const result = await rpc('video_revise', { session_id: id, instruction: 'Edit', assets: [join(REPO_ROOT, 'icon.svg')] })
+    assert.equal(gateway.sessions.get(id)?.resources.length, 0)
+    assert.equal(gateway.sessions.get(id)?.postedBodies.length, 1)
+    assert.equal(result.structuredContent.error.recovery, 'account')
+  })
+
+  it('reuses confirmed mounts after a rejected director change for steering, revision and resume', async t => {
+    const { gateway, rpc } = await setup(t)
+    for (const mode of ['steer', 'revise', 'resume']) {
+      const id = (await rpc('video_create', { prompt: mode })).structuredContent.value.session_id
+      const session = gateway.sessions.get(id)!
+      if (mode !== 'steer') session.status = 'idle'
+      const draft = { session_id: id, instruction: 'Edit', assets: [join(REPO_ROOT, 'icon.svg')], resume_only: mode === 'resume' }
+      const files = gateway.files.size
+      let mounts = 0
+      gateway.intercept = (method, path) => {
+        if (method === 'POST' && path.endsWith('/resources')) mounts++
+        if (method === 'POST' && path === '/sessions/' + id) {
+          return { status: 400, body: { error: { message: "Field 'model' must reference an available model." } } }
+        }
+      }
+      const rejected = await rpc('video_revise', { ...draft, model: 'performance' })
+      assert.equal(rejected.structuredContent.error.recovery, 'director')
+      assert.equal(session.postedBodies.length, 1)
+      const retry = await rpc('video_revise', { ...draft, model: 'ultimate' })
+      assert.equal(retry.structuredContent.ok, true)
+      assert.equal(gateway.files.size - files, 1)
+      assert.equal(mounts, 1)
+      assert.equal(session.resources.length, 1)
+      assert.match(JSON.stringify(session.postedBodies[1]), /\/data\/inputs\/icon\.svg/)
+      assert.equal(rejected.structuredContent.error.partial, true)
+      assert.match(rejected.structuredContent.error.message, /attached|mounted/i)
+      gateway.intercept = undefined
+    }
+  })
+
+  it('retains a rejected creation and reuses its session and files only for the unsent draft', async t => {
+    const { gateway, rpc } = await setup(t)
+    const draft = { prompt: 'First brief', assets: [join(REPO_ROOT, 'icon.svg')] }
+    gateway.intercept = (method, path) => method === 'POST' && /^\/sessions\/[^/]+$/.test(path)
+      ? { status: 400, body: { error: { message: 'invalid video model key' } } } : undefined
+    const rejection = await rpc('video_create', { ...draft, video_model: 'video_happywan_prime' })
+    assert.equal(rejection.structuredContent.error.recovery, 'video')
+    const [session] = gateway.sessions.values()
+    assert.equal(session!.postedBodies.length, 0)
+    const history = (await rpc('video_list')).structuredContent.value.jobs
+    gateway.intercept = undefined
+    const retry = await rpc('video_create', { ...draft, video_model: 'video_wan', model: 'performance' })
+    assert.equal(retry.structuredContent.ok, true)
+    assert.equal(gateway.sessions.size, 1)
+    assert.equal(gateway.files.size, 1)
+    assert.equal(history[0].session_id, session!.id)
+    assert.equal(history[0].status, 'failed')
+    assert.equal(session!.resources.length, 1)
+    assert.equal(session!.agentPatch?.model, 'performance')
+    assert.match(JSON.stringify(session!.agentPatch?.tools), /video_wan/)
+    assert.equal(session!.postedBodies.length, 1)
+    assert.match(JSON.stringify(session!.postedBodies[0]), /First brief/)
+    await rpc('video_create', draft)
+    assert.equal(gateway.sessions.size, 2, 'a successful draft must not be reused')
+  })
+
+  it('never resends a first message that was accepted despite a failed response', async t => {
+    const { gateway, rpc } = await setup(t)
+    gateway.intercept = (method, path) => {
+      if (method === 'POST' && path.endsWith('/events')) {
+        const [session] = gateway.sessions.values()
+        session!.events.push({ type: 'user.message', id: 'accepted' })
+        return { status: 503, body: { message: 'private details' } }
+      }
+    }
+    const draft = { prompt: 'Uncertain send' }
+    const failed = await rpc('video_create', draft)
+    assert.equal(failed.structuredContent.error.partial, true)
+    gateway.intercept = undefined
+    const retry = await rpc('video_create', draft)
+    assert.equal(retry.structuredContent.error.code, 'video/not-ready')
+    assert.equal(gateway.sessions.size, 1)
+    const [session] = gateway.sessions.values()
+    assert.equal(session!.postedBodies.length, 0)
+    assert.equal((await rpc('video_status', { session_id: session!.id })).structuredContent.value.status, 'running')
+  })
+
+  it('can attach a first file on gateways without GET resources', async t => {
+    const { gateway, rpc } = await setup(t)
+    const { session_id } = (await rpc('video_create', { prompt: 'Original' })).structuredContent.value
+    gateway.intercept = (method, path) => {
+      if (method !== 'GET') return
+      if (path === '/sessions/' + session_id) return { status: 200, body: { id: session_id, status: 'running' } }
+      if (path.endsWith('/resources')) return { status: 405, body: {} }
+    }
+    const result = await rpc('video_revise', { session_id, assets: [join(REPO_ROOT, 'icon.svg')] })
+    assert.equal(result.structuredContent.ok, true)
+    assert.equal(gateway.sessions.get(session_id)?.resources.length, 1)
+  })
+
+  it('keeps an unsent session failed on refresh and submits the original brief from history', async t => {
+    const { gateway, rpc } = await setup(t)
+    gateway.intercept = (method, path) => method === 'POST' && /^\/sessions\/[^/]+$/.test(path)
+      ? { status: 400, body: { error: { message: 'invalid video model key' } } } : undefined
+    await rpc('video_create', { prompt: 'Unsent original brief', assets: [join(REPO_ROOT, 'icon.svg')] })
+    const [session] = gateway.sessions.values()
+    const session_id = session!.id
+    gateway.intercept = undefined
+    const refreshed = (await rpc('video_status', { session_id })).structuredContent.value
+    assert.equal(refreshed.status, 'failed')
+    assert.equal(refreshed.pending_create, undefined)
+    const retry = await rpc('video_revise', {
+      session_id, resume_only: true, video_model: 'video_wan', assets: [join(REPO_ROOT, 'icon.svg')],
+    })
+    assert.equal(retry.structuredContent.ok, true)
+    assert.equal(session!.postedBodies.length, 1)
+    assert.match(JSON.stringify(session!.postedBodies[0]), /Unsent original brief/)
+    assert.match(JSON.stringify(session!.postedBodies[0]), /\/data\/inputs\/icon\.svg/)
+    assert.equal(gateway.files.size, 1)
+    assert.equal(session!.cancelCount, 0)
+    assert.equal(session!.resources.length, 1)
+    assert.equal(JSON.stringify(session!.postedBodies[0]).split('/data/inputs/icon.svg').length, 2)
+  })
+
+  it('preserves an applied director when posting the revision fails and no new director is selected', async t => {
+    const { gateway, rpc } = await setup(t)
+    const { session_id } = (await rpc('video_create', { prompt: 'Original' })).structuredContent.value
+    const session = gateway.sessions.get(session_id)!
+    const draft = { session_id, instruction: 'Edit', assets: [join(REPO_ROOT, 'icon.svg')] }
+    let patches = 0
+    let rejectEvents = true
+    gateway.intercept = (method, path) => {
+      if (method !== 'POST') return
+      if (path === '/sessions/' + session_id) patches++
+      if (rejectEvents && path.endsWith('/events')) return { status: 503, body: { message: 'private details' } }
+    }
+    const rejected = await rpc('video_revise', { ...draft, model: 'performance' })
+    assert.equal(rejected.structuredContent.error.partial, true)
+    assert.match(rejected.structuredContent.error.message, /settings were updated/i)
+    assert.equal((await rpc('video_list')).structuredContent.value.jobs[0].spec.model, 'performance')
+    rejectEvents = false
+    session.status = 'idle'
+    const retry = await rpc('video_revise', { ...draft, resume_only: true })
+    assert.equal(retry.structuredContent.value.spec.model, 'performance')
+    assert.equal(patches, 1)
+    assert.equal(session.resources.length, 1)
+    assert.equal(gateway.files.size, 1)
+    // A later edit from another client can make the saved director stale.
+    session.agentPatch = { model: 'ultimate' }
+    const next = await rpc('video_revise', { session_id, instruction: 'Another edit' })
+    assert.equal(next.structuredContent.value.spec.model, 'ultimate')
+    assert.equal(patches, 1)
+  })
+
+  it('preserves lookup errors instead of asking for an unrelated director change', async t => {
+    const { gateway, rpc } = await setup(t)
+    for (const status of [403, 404, 503]) {
+      gateway.intercept = (_, path) => path === '/sessions/unavailable'
+        ? { status, body: { message: 'private details' } } : undefined
+      const res = await rpc('video_revise', { session_id: 'unavailable', instruction: 'hi' })
+      const error = res.structuredContent.error
+      assert.equal(error.code, status === 403 ? 'video/credential-rejected' : 'video/http-' + status)
+      assert.equal(error.recovery, status === 403 ? 'account' : undefined)
+      assert.doesNotMatch(error.message, /private details|director/i)
+    }
+  })
+
+  it('checks the environment preference if the configured director is unavailable', async t => {
+    const { gateway, rpc } = await setup(t, { model: 'removed' })
+    const previous = process.env.QODER_VIDEO_MODEL
+    t.after(() => {
+      if (previous === undefined) delete process.env.QODER_VIDEO_MODEL
+      else process.env.QODER_VIDEO_MODEL = previous
+    })
+    process.env.QODER_VIDEO_MODEL = 'performance'
+    assert.equal((await rpc('video_models')).structuredContent.value.default_model, 'performance')
+    await rpc('video_create', { prompt: 'hi' })
+    assert.equal(gateway.agents[0]?.model, 'performance')
+  })
+
+  it('returns rate limits without requesting director recovery or retrying the catalog', async t => {
+    const { gateway, rpc } = await setup(t)
+    let calls = 0
+    gateway.intercept = (_, path) => {
+      if (path === '/models') {
+        calls++
+        return { status: 429, body: { error: { type: 'rate_limit_error', message: 'private details' } } }
+      }
+    }
+    const error = (await rpc('video_create', { prompt: 'hi' })).structuredContent.error
+    assert.equal(error.code, 'rate_limit_error')
+    assert.equal(error.recovery, undefined)
+    assert.match(error.message, /rate limit/i)
+    assert.equal(calls, 1)
+    assert.equal(gateway.sessions.size, 0)
+  })
+
+  it('asks for confirmation of general credits in each locale only when required', async t => {
+    const { gateway, rpc } = await setup(t)
+    for (const quota_type of ['allowance_confirm_required', 'dedicated_credit']) {
+      gateway.intercept = (_, path) => path === '/models'
+        ? { status: 402, body: { error: { type: 'billing_error', quota_type } } } : undefined
+      for (const [locale, pattern] of [['en', /confirm.*general credits/i], ['zh', /确认.*通用/], ['zh-HK', /確認.*通用/], ['ko-KR', /일반.*확인/]] as const) {
+        const error = (await rpc('video_create', { prompt: 'hi', locale })).structuredContent.error
+        assert.match(error.message, pattern)
+        assert.doesNotMatch(error.message, /balance|余额|餘額|잔액/)
+      }
+    }
+  })
+
   it('blocks stale directors, empty catalogs and outages before provisioning', async t => {
     const { gateway, rpc, command } = await setup(t)
     let status = 200
@@ -455,7 +786,7 @@ describe('Director selection across Studio RPC, DSH tools and slash commands', (
   })
 
   it('handles a rejection after preflight and retries once with the same brief and video model', async t => {
-    const { gateway, rpc } = await setup(t, 'chosen')
+    const { gateway, rpc } = await setup(t, { model: 'chosen' })
     const draft = { prompt: 'hi', video_model: 'video_happywan_prime' }
     const message = "Field 'model' must reference an available model."
     gateway.intercept = (method, path) => {

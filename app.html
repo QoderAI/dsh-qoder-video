@@ -3195,7 +3195,7 @@ var MODE_NAME_MAP = {
     jobs: [],
     models: [],
     defaultModel: "",
-    model: "", // Empty follows the account default until the user picks a director.
+    selectedDirector: "", // Only an explicit choice may override a live session.
     preferredModel: "",
     defaultVideoModel: "video_happywan_prime",
     videoModel: "video_happywan_prime",
@@ -4503,7 +4503,7 @@ var MODE_NAME_MAP = {
   }
 
   function chooseDirector(id) {
-    S.model = S.preferredModel = id;
+    S.selectedDirector = S.preferredModel = id;
     clearErrBySource("director");
     closeAllPops();
     renderComposerPills();
@@ -4991,13 +4991,18 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
     });
   }
 
+  function displayedDirector() {
+    var job = currentJob();
+    return S.selectedDirector || (job && job.spec && job.spec.model) || S.defaultModel;
+  }
+
   function findModelMeta(modelId) {
-    var id = modelId || S.model || S.defaultModel || L4("选择导演模型", "Choose director", "選擇導演模型", "감독 모델 선택");
+    var id = modelId || displayedDirector() || L4("选择导演模型", "Choose director", "選擇導演模型", "감독 모델 선택");
     return (S.models || []).find(function (m) { return m.id === id; }) || { id: id, display_name: id, description: "", price_label: "" };
   }
 
   function renderModelList() {
-    var cur = S.model || S.defaultModel;
+    var cur = displayedDirector();
     $("modelList").innerHTML = (S.models || []).map(function (m) {
       var on = m.id === cur ? " on" : "";
       var desc = m.description ? trText(m.description) : "";
@@ -5340,7 +5345,7 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
     var isRunning = !!(job && job.status === "running");
     var hasDraft = $("draft").value.trim().length > 0;
     var hasUploading = S.assets.some(function (a) { return a.uploading; });
-    var mMeta = findModelMeta(S.model);
+    var mMeta = findModelMeta();
     var vmBadge = VMODEL_SHORT[S.videoModel] || "⚡HappyWan-Prime";
     if ($("videoModelPillText")) $("videoModelPillText").textContent = vmBadge;
     $("modelPillText").textContent = (mMeta.display_name || mMeta.id);
@@ -6298,7 +6303,7 @@ var sp = b.spec || {};
       $("cwTitle").textContent = L("云端导演工作台", "Cloud Director Studio");
       cinemaBar.classList.add("hidden");
       scrubber.classList.add("hidden");
-      var mName = findModelMeta(S.model).display_name || S.model;
+      var mName = findModelMeta().display_name;
       var vmName = VMODEL_SHORT[S.videoModel] || "⚡HappyWan-Prime";
       var curDimText = dimTextFor(S.aspect, S.resolution);
       scrTop.innerHTML =
@@ -7156,6 +7161,8 @@ color: "#FA8125",
   async function wbExportToCloud() {
     var job = currentJob();
     if (!job || !S.wb.project || S.wb.exporting) return;
+    var workspace = S.workspaceSeq;
+    var selectedDirector = S.selectedDirector;
     wbStopPlay();
     S.wb.exporting = true;
     var btn = document.getElementById("wbExportBtn");
@@ -7164,9 +7171,10 @@ color: "#FA8125",
       var out = await callTool("video_workbench_export", {
         session_id: job.session_id,
         project: S.wb.project,
-        model: S.model || undefined
+        model: selectedDirector || undefined
       }, 120000);
-      if (out && out.job) {
+      if (workspace === S.workspaceSeq && S.current === job.session_id && out && out.job) {
+        if (S.selectedDirector === selectedDirector) S.selectedDirector = "";
         upsertJob(out.job);
         S.tab = "live";
         S.userPinnedTab = true;
@@ -7175,7 +7183,7 @@ color: "#FA8125",
         schedulePoll(job.session_id, 2000);
       }
     } catch (err) {
-      showSubmissionError(err);
+      if (workspace === S.workspaceSeq && S.current === job.session_id) showSubmissionError(err);
     }
     S.wb.exporting = false;
     var b2 = document.getElementById("wbExportBtn");
@@ -7481,7 +7489,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
       var listRes = await callTool("video_list", {});
       S.jobs = (listRes && Array.isArray(listRes.jobs)) ? listRes.jobs : [];
     } catch (e1) { console.warn(e1); }
-    S.preferredModel = S.model = "";
+    S.preferredModel = S.selectedDirector = "";
     updateDirectors(null);
     clearErrBySource("");
     await refreshDirectors();
@@ -7990,7 +7998,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
       var job;
       if (sid) {
         var prevRes = (curJob && curJob.spec && curJob.spec.resolution) ? normRes(curJob.spec.resolution) : normRes(S.defaultResolution);
-        var revArgs = { session_id: sid, instruction: text, model: S.model || undefined, video_model: S.videoModel };
+        var revArgs = { session_id: sid, instruction: text, model: S.selectedDirector || undefined, video_model: S.videoModel };
         if (normRes(S.resolution) !== prevRes) revArgs.resolution = normRes(S.resolution);
         if (recovering) revArgs.resume_only = true;
         else if (interruptMode === true) revArgs.interrupt = true;
@@ -7998,7 +8006,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
         if (S.skillsTouched) revArgs.skills = S.selectedSkills.slice();
         job = await callTool("video_revise", revArgs, 180000);
       } else {
-        var args = { prompt: text, model: S.model || undefined, video_model: S.videoModel, aspect_ratio: S.aspect, resolution: normRes(S.resolution), fps: Number(S.fps) || 30, motion_mode: S.mode, skills: S.selectedSkills.slice() };
+        var args = { prompt: text, model: S.selectedDirector || undefined, video_model: S.videoModel, aspect_ratio: S.aspect, resolution: normRes(S.resolution), fps: Number(S.fps) || 30, motion_mode: S.mode, skills: S.selectedSkills.slice() };
         if (S.dur) args.duration_seconds = Number(S.dur);
         if ($("styleField").value.trim()) args.style = $("styleField").value.trim();
         if (readyPaths.length) args.assets = readyPaths;
@@ -8027,6 +8035,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
         S.pollFailures = 0;
         if (!sid) selectJob(job.session_id);
         else {
+          if (revArgs.model === S.selectedDirector) S.selectedDirector = "";
           if (revArgs.skills && JSON.stringify(revArgs.skills) === JSON.stringify(S.selectedSkills)) S.skillsTouched = false;
           S.tab = "live";
           S.userPinnedTab = true;
@@ -8118,8 +8127,8 @@ $("sendBtn").onclick = function () { submit(false); };
   }
 
   function applyJobModelSelection(j) {
+    S.selectedDirector = "";
     if (!j || !j.spec) return;
-    S.model = j.spec.model || "";
     S.resolution = normRes(j.spec.resolution || S.defaultResolution || "720P");
     // 旧版历史任务未指定 video_model 时记录的是 "auto"，统一回落至默认 HappyWan-Prime，除非用户主动点选了 Auto
     if (j.spec.video_model && j.spec.video_model !== "auto") {
@@ -8172,7 +8181,7 @@ $("sendBtn").onclick = function () { submit(false); };
     switchComposer(null);
     ensureBgPolling();
     S.pollFailures = 0;
-    S.model = S.preferredModel;
+    S.selectedDirector = S.preferredModel;
     S.videoModel = S.preferredVideoModel || S.defaultVideoModel || "video_happywan_prime";
     S.resolution = S.preferredResolution || S.defaultResolution || "720P";
     syncParamButtons();
@@ -8224,12 +8233,12 @@ $("sendBtn").onclick = function () { submit(false); };
       showErr(L4("请先处理未发送的草稿和附件。", "Review pending drafts and attachments first.", "請先處理未傳送的草稿和附件。", "먼저 미전송 초안과 첨부 파일을 확인하세요."));
       return;
     }
-    var keepModel = S.model;
+    var keepModel = S.selectedDirector;
     var keepVideoModel = S.videoModel;
     var keepRes = S.resolution;
     var promptText = jobPromptOf(job);
     startNewDraft();
-    S.model = keepModel || (job.spec && job.spec.model) || "";
+    S.selectedDirector = keepModel;
     S.videoModel = keepVideoModel || (job.spec && job.spec.video_model) || S.defaultVideoModel || "video_happywan_prime";
     S.resolution = normRes(keepRes || (job.spec && job.spec.resolution) || S.defaultResolution || "720P");
     applySpecFromJobForRetry(job);

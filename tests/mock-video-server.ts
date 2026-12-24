@@ -21,8 +21,10 @@ export interface MockSessionRecord {
   archived: boolean
 }
 
+type MockReply = { status: number; body: unknown } | undefined
+
 export interface MockVideoGateway {
-  intercept?: (method: string, path: string) => { status: number; body: unknown } | undefined
+  intercept?: (method: string, path: string) => MockReply | Promise<MockReply>
   readonly baseURL: string
   readonly origin: string
   readonly token: string
@@ -52,7 +54,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload))
 }
 
-export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-token'): Promise<MockVideoGateway> {
+export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-token', otherTokens: string[] = []): Promise<MockVideoGateway> {
   let seq = 0
   const nextId = (prefix: string) => `${prefix}_${String(++seq).padStart(4, '0')}`
 
@@ -117,7 +119,7 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
 
     // Authenticated `/api/v1/cloud/*` routes
     const auth = req.headers.authorization
-    if (auth !== `Bearer ${expectedToken}`) {
+    if (auth !== `Bearer ${expectedToken}` && !otherTokens.some(token => auth === `Bearer ${token}`)) {
       sendJson(res, 401, { error: { type: 'authentication_error', message: 'Invalid bearer token' } })
       return
     }
@@ -131,7 +133,7 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
       return
     }
     const sub = pathname.slice(cloudPrefix.length)
-    const reply = gateway.intercept?.(req.method ?? '', sub)
+    const reply = await gateway.intercept?.(req.method ?? '', sub)
     if (reply) return sendJson(res, reply.status, reply.body)
 
     if (req.method === 'GET' && sub === '/models') {
@@ -289,6 +291,7 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
           id: rec.id,
           title: rec.title,
           status: rec.status,
+          agent: rec.agentPatch,
           resources: rec.resources,
           usage: rec.usage,
         })

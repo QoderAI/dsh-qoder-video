@@ -128,7 +128,7 @@ export interface VideoAuthStatus {
   readonly error?: string | undefined
 }
 
-type Recovery = 'director' | 'video' | 'account' | 'credit' | 'billing'
+type Recovery = 'director' | 'video' | 'account' | 'credit' | 'billing' | 'confirm-credit'
 interface VideoToolFailure {
   code: string
   message: string
@@ -170,6 +170,7 @@ import {
   readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, lstatSync, statSync, readdirSync,
   createWriteStream, renameSync, rmSync
 } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
@@ -217,7 +218,6 @@ export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstan
   const RESOURCE_URI = "ui://qoder-video/app.html";
   const DEFAULT_BASE_URL = "https://api.qoder.com/api/v1/cloud";
   const CN_BASE_URL = "https://api.qoder.com.cn/api/v1/cloud";
-  const preferredDirector = () => options.defaultModel?.()?.trim() || process.env.QODER_VIDEO_MODEL?.trim() || "";
   const pinnedAgentId = () => (options.forcedAgentId?.() || process.env.QODER_VIDEO_AGENT_ID || "").trim();
   const getDefaultVideoGenModel = () => (options.defaultVideoModel?.() || process.env.QODER_VIDEO_GEN_MODEL || "video_happywan_prime").trim() || "video_happywan_prime";
   const getDefaultResolution = () => (options.defaultResolution?.() || process.env.QODER_VIDEO_RESOLUTION || "720P").trim().toUpperCase() || "720P";
@@ -251,6 +251,8 @@ export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstan
   const queueDownload = createDownloadQueue(2);
   const SDK_TOKEN_CACHE = null;
   let HOST_AUTH_CACHE = null;
+  const submission = new AsyncLocalStorage();
+  let connectionVersion = 0;
 
   async function refreshHostAuthCache() {
     if (typeof options.resolveHostAuth === "function") {
@@ -524,6 +526,8 @@ function hasConcreteAccountScope(accountScope) {
 function canRebindJobAfterCloudVerify(rawJob, auth, scope) {
   if (!rawJob || !rawJob.session_id || !scope) return false;
   if (strictJobMatchesScope(rawJob, scope)) return true;
+  // Remote access to a session does not grant access to a local unsent brief.
+  if (rawJob.pending_create) return false;
   if ((rawJob.workspace_biz || "") !== (scope.workspace_biz || "")) return false;
   if (rawJob.profile_key && rawJob.profile_key !== scope.profile_key) return false;
   if (rawJob.base_url && trimBase(rawJob.base_url) !== scope.base_url) return false;
@@ -532,7 +536,13 @@ function canRebindJobAfterCloudVerify(rawJob, auth, scope) {
   return false;
 }
 
+function currentWorkspace() {
+  return (process.env.QCA_INNER_BIZ || "").trim();
+}
+
 function authScopeMeta(auth) {
+  const start = submission.getStore();
+  if (start && start.auth === auth) return start.scope;
   const baseUrl = trimBase(auth?.base_url || currentPinnedGateway() || defaultBaseUrl());
   const profileKey = profileKeyFromBaseUrl(baseUrl);
   let accountScope = "";
@@ -547,12 +557,11 @@ function authScopeMeta(auth) {
   } else if (auth?.token) {
     accountScope = `tok:${createHash("sha256").update(String(auth.token)).digest("hex").slice(0, 12)}`;
   }
-  const workspaceBiz = (process.env.QCA_INNER_BIZ || "").trim();
   return {
     profile_key: profileKey,
     base_url: baseUrl,
     account_scope: accountScope,
-    workspace_biz: workspaceBiz
+    workspace_biz: currentWorkspace()
   };
 }
 
@@ -571,7 +580,9 @@ function strictJobMatchesScope(job, scope) {
 function findScopedJob(id, scope) {
   if (!id || !scope) return null;
   const job = findJob(id, scope.profile_key);
-  return strictJobMatchesScope(job, scope) ? job : null;
+  if (strictJobMatchesScope(job, scope)) return job;
+  if (job?.pending_create) throw new AppError("video/credential-rejected", "请切回原账号和工作区后重试", "account");
+  return null;
 }
 
 function loadState(profileKey = "") {
@@ -889,7 +900,30 @@ function isNotFoundError(err) {
   return err?.code === "not_found_error" || err?.code === "video/http-404" || /\bHTTP 404\b/u.test(String(err?.message || ""));
 }
 
+function sameCredentials(a, b) {
+  return a?.kind === b?.kind && a?.token === b?.token && a?.base_url === b?.base_url;
+}
+
+function checkConnection(start, current) {
+  const changed = start.version !== connectionVersion || start.workspace !== currentWorkspace();
+  if (changed || !sameCredentials(start.auth, current) ||
+      (current && profileKeyFromBaseUrl(current.base_url) !== start.scope.profile_key) ||
+      (current?.kind === "sa_key" && openapiFor(current.base_url) !== start.openapi)) {
+    throw new AppError("video/connection-changed", "Connection changed during submission", "account");
+  }
+}
+
+// Concurrent submissions may span a Studio sign-in. Never let a later step
+// (including a skill upload or an automatic resume) adopt a new connection.
 function resolveAuth() {
+  const current = readActiveAuth();
+  const start = submission.getStore();
+  if (!start) return current;
+  checkConnection(start, current);
+  return start.auth;
+}
+
+function readActiveAuth() {
   if (isDemoModeForced()) return null;
 
   // 1. Explicit literal token in DSH cordis.patch.yml config
@@ -960,16 +994,17 @@ function maskToken(token) {
 }
 
 let SAT_CACHE = null;
-async function bearerFor(auth) {
+async function bearerFor(auth, pinnedOpenapi) {
   if (auth.kind !== "sa_key") return auth.token;
-  if (SAT_CACHE && SAT_CACHE.key === auth.token && SAT_CACHE.exp > Date.now() + 60_000) return SAT_CACHE.token;
-  const data = await fetchJson(`${openapiFor(auth.base_url)}/api/v1/serviceToken/exchange`, {
+  const openapi = pinnedOpenapi || openapiFor(auth.base_url);
+  if (SAT_CACHE && SAT_CACHE.key === auth.token && SAT_CACHE.openapi === openapi && SAT_CACHE.exp > Date.now() + 60_000) return SAT_CACHE.token;
+  const data = await fetchJson(`${openapi}/api/v1/serviceToken/exchange`, {
     method: "POST",
     token: auth.token,
     body: { grant_type: "client_credentials", audience: "qoder", scope: "qca.access", ttl_seconds: 43200 }
   });
   if (!data?.access_token) throw new AppError("video/credential-rejected", "SA Key 置换 SAT 失败");
-  SAT_CACHE = { key: auth.token, token: data.access_token, exp: Date.now() + (Number(data.expires_in) || 43200) * 1000 };
+  SAT_CACHE = { key: auth.token, openapi, token: data.access_token, exp: Date.now() + (Number(data.expires_in) || 43200) * 1000 };
   return SAT_CACHE.token;
 }
 
@@ -984,6 +1019,7 @@ function isDirectorRejection(message) {
 function gatewayRecovery(status, error, message, body) {
   if (status === 401 || status === 403 || error?.type === "service_account_binding_required") return "account";
   if (status === 402 || error?.type === "billing_error") {
+    if (error?.quota_type === "allowance_confirm_required" || error?.quota_type === "dedicated_credit") return "confirm-credit";
     return error?.quota_type === "credit" || error?.code === "insufficient_credits" ? "credit" : "billing";
   }
   if (status !== 400 || (error?.type && error.type !== "invalid_request_error")) return;
@@ -1070,13 +1106,19 @@ async function resolveLocalAuthScopes() {
 
 async function api(path, options = {}) {
   const auth = await resolvedAuth();
-  let activeBaseUrl = auth.base_url;
+  const start = submission.getStore();
+  const workspace = start?.workspace ?? currentWorkspace();
   const headers = {
     "x-qoder-beta": "session-interjection-2026-10-25, session-agent-patch-2026-07-21",
-    ...((process.env.QCA_INNER_BIZ || "").trim() ? { "x-qoder-inner-biz": (process.env.QCA_INNER_BIZ || "").trim() } : {}),
+    ...(workspace ? { "x-qoder-inner-biz": workspace } : {}),
     ...(options.headers || {})
   };
-  const run = async () => fetchJson(`${activeBaseUrl}${path}`, { ...options, headers, token: await bearerFor(auth) });
+  const run = async () => {
+    if (start && auth.kind === "sa_key") resolveAuth();
+    const token = await bearerFor(auth, start?.openapi);
+    if (start) resolveAuth(); // A token exchange may have yielded to a credential change.
+    return fetchJson(`${auth.base_url}${path}`, { ...options, headers, token });
+  };
   try {
     return await run();
   } catch (error) {
@@ -2074,16 +2116,15 @@ async function listModels({ refresh = false, forSend = false } = {}) {
       enabled.add(model.id);
       models.push(model);
     }
-    const preferred = preferredDirector();
-    const defaultModel = (enabled.has(preferred) && preferred) ||
-      (enabled.has(raw.default_model) && raw.default_model) ||
+    const preferences = [options.defaultModel?.()?.trim(), process.env.QODER_VIDEO_MODEL?.trim(), raw.default_model];
+    const defaultModel = preferences.find(id => enabled.has(id)) ||
       models.find(m => m.is_default)?.id || models[0]?.id || "";
     const value = { models, default_model: defaultModel, source: "cloud" };
     MODEL_CACHE.set(cacheKey, { value, exp: Date.now() + MODEL_CACHE_TTL_MS });
     return forSend ? { ...value, disabled } : value;
   } catch (err) {
     if (forSend) {
-      if (err?.recovery || err?.code === "video/vpc-mismatch") throw err;
+      if (err?.recovery || err?.httpStatus === 429 || err?.code === "video/vpc-mismatch") throw err;
       throw new AppError("video/director-catalog", "Could not load director models", "director");
     }
     return { models: [], default_model: "", source: "unavailable" };
@@ -2855,11 +2896,15 @@ function resolveLocalAssetPath(raw) {
   );
 }
 
-function cleanMountFilename(filePath, usedNames) {
+function assetName(filePath) {
   let base = basename(filePath);
   const relToStage = resolve(filePath).startsWith(STAGE_DIR + sep);
   if (relToStage) base = base.replace(/^[0-9a-f]{12}_/iu, "");
-  base = safeName(base || "asset.bin");
+  return safeName(base || "asset.bin");
+}
+
+function cleanMountFilename(filePath, usedNames) {
+  const base = assetName(filePath);
   if (!usedNames.has(base)) {
     usedNames.add(base);
     return base;
@@ -2888,23 +2933,27 @@ function nextDisambiguatedFilename(baseName, usedNames) {
   return unique;
 }
 
-async function uploadAssets(paths = [], existingNames = [], reusable = null) {
+function assetFingerprint(path, bytes) {
+  return createHash("sha256").update(assetName(path)).update("\0").update(bytes).digest("hex");
+}
+
+function resolvedAssetPaths(paths) {
+  return [...new Set((paths || []).slice(0, 24).map(resolveLocalAssetPath))];
+}
+
+async function uploadAssets(paths = [], existingNames = [], reusable = []) {
   const mounted = [];
   const usedNames = new Set((existingNames || []).map((n) => safeName(String(n || "").trim())).filter(Boolean));
-  const seenResolvedPaths = new Set();
-  for (const raw of (paths || []).slice(0, 24)) {
-    const path = resolveLocalAssetPath(raw);
-    if (seenResolvedPaths.has(path)) continue;
-    seenResolvedPaths.add(path);
-    const filename = cleanMountFilename(path, usedNames);
+  for (const path of resolvedAssetPaths(paths)) {
     const fileBuf = readFileSync(path);
-    const mime = mimeFor(filename);
-    const fingerprint = reusable && createHash("sha256").update(basename(path)).update("\0").update(fileBuf).digest("hex");
-    const previous = reusable?.find((m) => m.fingerprint === fingerprint && !mounted.includes(m));
+    const fingerprint = assetFingerprint(path, fileBuf);
+    const previous = reusable.find((m) => m.fingerprint === fingerprint && !mounted.includes(m));
     if (previous) {
       mounted.push(previous);
       continue;
     }
+    const filename = cleanMountFilename(path, usedNames);
+    const mime = mimeFor(filename);
     const sendUpload = async (cloudName) => {
       const form = new FormData();
       form.append("file", new Blob([fileBuf], { type: mime }), cloudName);
@@ -2921,29 +2970,34 @@ async function uploadAssets(paths = [], existingNames = [], reusable = null) {
       file = await sendUpload(`${stem}-${randomBytes(3).toString("hex")}${ext}`);
     }
     if (!file?.id) throw new AppError("video/upload", `上传素材失败：${filename}`);
-    mounted.push({ ...(fingerprint ? { fingerprint } : {}), file_id: file.id, filename, mount_path: `/data/inputs/${filename}` });
+    mounted.push({ fingerprint, file_id: file.id, filename, mount_path: `/data/inputs/${filename}` });
   }
   return mounted;
 }
 
-async function fetchExistingSessionMountNames(sessionId, fallbackNames = [], liveSession = null) {
+async function sessionResources(sessionId, liveSession, mounts) {
+  if (Array.isArray(liveSession?.resources)) return liveSession.resources;
+  try {
+    const raw = await api(`/sessions/${encodeURIComponent(sessionId)}/resources?limit=100`, { timeout: 10000 });
+    if (Array.isArray(raw?.data)) return raw.data;
+    if (mounts?.length) throw new AppError("video/not-ready", "无法确认已挂载的素材，请刷新后重试");
+  } catch (err) {
+    // Older gateways may only support POST. Name conflicts still retry on 409.
+    if (mounts?.length || ![404, 405].includes(err.httpStatus)) throw err;
+  }
+  return [];
+}
+
+function confirmedMounts(mounts, resources) {
+  return mounts.filter(m => resources.some(r => r.file_id === m.file_id && r.mount_path === m.mount_path));
+}
+
+function sessionMountNames(resources, fallbackNames) {
   const names = new Set((fallbackNames || []).map((n) => safeName(String(n || "").trim())).filter(Boolean));
-  const absorb = (list) => {
-    for (const r of (Array.isArray(list) ? list : [])) {
-      const mp = String(r?.mount_path || r?.path || "").trim();
-      if (mp) names.add(safeName(basename(mp)));
-      if (r?.name) names.add(safeName(String(r.name)));
-    }
-  };
-  if (Array.isArray(liveSession?.resources)) {
-    absorb(liveSession.resources);
-  } else {
-    try {
-      const raw = await api(`/sessions/${encodeURIComponent(sessionId)}/resources?limit=100`, { timeout: 10000 });
-      absorb(raw?.data);
-    } catch {
-      // 列表查询失败不阻塞挂载，后续 attachSessionFileWithRetry 仍会在 409 时自动递增后缀重试
-    }
+  for (const r of resources) {
+    const mp = String(r?.mount_path || r?.path || "").trim();
+    if (mp) names.add(safeName(basename(mp)));
+    if (r?.name) names.add(safeName(String(r.name)));
   }
   return [...names];
 }
@@ -3001,6 +3055,32 @@ async function sendMessage(sessionId, text, { steer = true } = {}) {
   }
 }
 
+// Match only an unsent brief in this account. A retry may change either model,
+// but a different brief, budget or attachment must start a new session.
+function findPendingCreation(scope, key, paths) {
+  const candidates = loadState(scope.profile_key).jobs.filter(job =>
+    job.pending_create?.key === key && !job.terminated && strictJobMatchesScope(job, scope));
+  if (!candidates.length) return null;
+  const files = resolvedAssetPaths(paths);
+  let matching = candidates.filter(job => job.pending_create.mounts.length === files.length);
+  for (let i = 0; matching.length && i < files.length; i++) {
+    const fingerprint = assetFingerprint(files[i], readFileSync(files[i]));
+    matching = matching.filter(job => job.pending_create.mounts[i].fingerprint === fingerprint);
+  }
+  return matching[0];
+}
+
+async function checkPendingCreation(job, session) {
+  const mounts = job.pending_create.mounts;
+  const resources = mounts.length ? await sessionResources(job.session_id, session, mounts) : [];
+  const events = await readEvents(job.session_id, AbortSignal.timeout(STATUS_READ_TIMEOUT_MS));
+  if (session?.id !== job.session_id || session.status === "terminated" || confirmedMounts(mounts, resources).length !== mounts.length ||
+      events.some(e => e.type === "user.message")) {
+    throw new AppError("video/not-ready", "会话状态已变化，请刷新后重试");
+  }
+  return mounts.length ? resources : null;
+}
+
 async function createVideo(args) {
   await ensureMediaServer();
   const director = await resolveDirectorForSend(args.model);
@@ -3021,23 +3101,34 @@ async function createVideo(args) {
       skill_names: resolvedSkills.names
     }));
   }
-  let [agentId, environmentId] = await Promise.all([ensureAgent(director), ensureEnvironment()]);
-  const mounted = await uploadAssets(args.assets);
+  const scope = submission.getStore().scope;
   const title = (args.title || args.prompt).replace(/\s+/gu, " ").slice(0, 80);
-  const hasMountedVideo = mounted.some((m) => /\.(mp4|mov|mkv|webm)$/iu.test(m.filename || m.mount_path || ""));
   const spec = {
-    duration_seconds: parsePromptDuration(args.prompt) || args.duration_seconds || (hasMountedVideo ? undefined : DEFAULT_DURATION_SECONDS),
+    duration_seconds: parsePromptDuration(args.prompt) || args.duration_seconds,
     aspect_ratio: args.aspect_ratio || "16:9",
     resolution,
     fps: Number(args.fps) || 30,
     motion_mode: args.motion_mode || "auto",
     style: args.style,
-    model,
-    video_model: videoModel,
+    ...(args.language ? { language: args.language } : {}),
     ...(args.max_credit_cost ? { max_credit_cost: String(args.max_credit_cost) } : {}),
-    ...(mounted.length ? { mounted_names: mounted.map((m) => m.filename) } : {}),
     ...(resolvedSkills.ids.length ? { skill_ids: resolvedSkills.ids, skill_names: resolvedSkills.names } : {})
   };
+  const key = createHash("sha256").update(JSON.stringify([title, args.prompt, spec])).digest("hex");
+  const pending = findPendingCreation(scope, key, args.assets);
+  spec.model = model;
+  spec.video_model = videoModel;
+  const draft = { title, prompt: args.prompt, spec, ...scope };
+  if (pending) {
+    return withJobChange(pending.session_id, async () => {
+      const session = await api(`/sessions/${encodeURIComponent(pending.session_id)}`, { timeout: 10000 });
+      await checkPendingCreation(pending, session);
+      const setDirector = pending.pending_create.set_director || model !== sessionDirectorId(session, pending);
+      return submitInitialBrief({ ...draft, created_at: pending.created_at }, session, pending.pending_create, resolvedSkills, setDirector);
+    });
+  }
+  let [agentId, environmentId] = await Promise.all([ensureAgent(director), ensureEnvironment()]);
+  const mounted = await uploadAssets(args.assets);
   const buildSessionBody = (agId, envId) => {
     const b = {
       agent: { id: agId, type: "agent" },
@@ -3060,39 +3151,67 @@ async function createVideo(args) {
     ]);
     session = await api("/sessions", { method: "POST", body: buildSessionBody(agentId, environmentId) });
   }
+  return submitInitialBrief(draft, session, { key, mounts: mounted }, resolvedSkills, agentId === director.pinned);
+}
+
+async function submitInitialBrief(draft, session, pending, resolvedSkills, setDirector) {
+  const { spec } = draft;
+  const mounted = pending.mounts;
+  if (mounted.length) spec.mounted_names = mounted.map(m => m.filename);
+  if (!spec.duration_seconds && !mounted.some(m => /\.(mp4|mov|mkv|webm)$/iu.test(m.filename))) {
+    spec.duration_seconds = DEFAULT_DURATION_SECONDS;
+  }
   const initAgentPatch = {};
-  if (agentId === director.pinned) initAgentPatch.model = model;
+  if (setDirector) initAgentPatch.model = spec.model;
   if (resolvedSkills.bindings.length) initAgentPatch.skills = resolvedSkills.bindings;
-  if (videoModel !== "auto") initAgentPatch.tools = buildAgentToolset(videoModel);
-  await applySessionAgentPatch(session.id, initAgentPatch);
-  const submitted = await sendMessage(session.id, buildBrief({
-    ...args,
-    ...spec,
-    _mounted: mounted,
-    _skillNames: resolvedSkills.names,
-    _hasShotcraft: resolvedSkills.hasShotcraft
-  }));
-  const scope = authScopeMeta(await resolvedAuth());
-  const initCredits = extractSessionCredits(session, [], 0);
-  const nowIso = new Date().toISOString();
-  const saved = upsertJob({
+  if (spec.video_model !== (pending.applied_video_model || "auto")) initAgentPatch.tools = buildAgentToolset(spec.video_model);
+  const job = {
+    ...draft,
     session_id: session.id,
-    title,
-    prompt: args.prompt,
-    spec,
-    status: "running",
-    credits_used: initCredits,
-    created_at: nowIso,
-    last_submit_at: nowIso,
-    last_submit_event_id: messageId(submitted),
-    cancel_requested_at: null,
-    failure_reason: null,
-    ...scope,
+    credits_used: extractSessionCredits(session, [], 0),
+    created_at: draft.created_at || new Date().toISOString(),
     revisions: 0,
     artifacts: [],
     downloads: []
-  }, scope.profile_key);
-  return enrichJob(saved);
+  };
+  let submitted;
+  let settingsApplied = false;
+  try {
+    await applySessionAgentPatch(session.id, initAgentPatch);
+    settingsApplied = Object.keys(initAgentPatch).length > 0;
+    submitted = await sendMessage(session.id, buildBrief({
+      prompt: draft.prompt,
+      ...spec,
+      _mounted: mounted,
+      _skillNames: resolvedSkills.names,
+      _hasShotcraft: resolvedSkills.hasShotcraft
+    }));
+  } catch (err) {
+    err.partial = true;
+    err.attachedCount = mounted.length;
+    err.settingsApplied = settingsApplied;
+    err.sessionCreated = true;
+    upsertJob({
+      ...job, status: "failed",
+      pending_create: {
+        ...pending,
+        set_director: setDirector && !settingsApplied,
+        applied_video_model: settingsApplied ? spec.video_model : pending.applied_video_model
+      },
+      failure_reason: submissionFailure(err, spec).message
+    });
+    throw err;
+  }
+  const saved = upsertJob({
+    ...job,
+    status: "running",
+    pending_create: undefined,
+    last_submit_at: new Date().toISOString(),
+    last_submit_event_id: messageId(submitted),
+    cancel_requested_at: null,
+    failure_reason: null
+  });
+  return enrichJob(saved, submission.getStore().scope);
 }
 
 const STATUS_MAP = { running: "running", cancelling: "running", rescheduling: "running", idle: "done", terminated: "failed" };
@@ -3583,8 +3702,9 @@ function enrichJob(job, explicitScope = null) {
       download_error: dl?.error || localInfo.accessError || null
     };
   });
+  const { pending_create, resume_mounts, ...view } = job;
   return {
-    ...job,
+    ...view,
     artifacts,
     output_dir: job.output_dir || defaultJobDir(job.session_id, undefined, job),
     stage: detectStage(job.transcript || [], job.status)
@@ -3595,7 +3715,7 @@ function enrichJob(job, explicitScope = null) {
 function jobVersion(job) {
   return job && JSON.stringify([job.account_scope, job.workspace_biz, job.status, job.last_submit_at,
     job.last_submit_event_id, job.cancel_requested_at, job.cancel_pending, job.revisions,
-    job.auto_resumed_error_ids, job.recoverable_transient_error_id, job.resume_mounts]);
+    job.auto_resumed_error_ids, job.recoverable_transient_error_id, job.resume_mounts, job.pending_create, job.spec]);
 }
 
 async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = false } = {}) {
@@ -3645,6 +3765,10 @@ async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = 
   const events = await readEvents(sessionId, signal);
   const newer = newerJob();
   if (newer) return newer;
+  // Provisioned sessions can report "running" before accepting their first brief.
+  if (job.pending_create && session?.status !== "terminated" && !events.some(e => e.type === "user.message")) {
+    return enrichJob(job, scope);
+  }
   const known = new Map((job.artifacts || []).map((a) => [a.file_id, a]));
   let lastMessage = "";
   let lastIdle = -1;
@@ -3798,6 +3922,7 @@ async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = 
     ...job,
     ...latestPrior,
     ...scope,
+    pending_create: undefined,
     downloads: mergedDownloads,
     ...(effectiveOutDir ? { output_dir: effectiveOutDir } : {}),
     ...(effectiveOutTs > 0 ? { output_dir_updated_at: effectiveOutTs } : {}),
@@ -3826,7 +3951,10 @@ async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = 
 async function waitForSessionIdle(sessionId, maxWaitMs = 4200) {
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
-    const s = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: Math.max(1, Math.min(6000, deadline - Date.now())) }).catch(() => null);
+    const s = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: Math.max(1, Math.min(6000, deadline - Date.now())) }).catch(err => {
+      if (err.recovery === "account") throw err;
+      return null;
+    });
     const st = String(s?.status || "").toLowerCase();
     if (st === "idle" || st === "terminated" || st === "completed" || st === "failed") return s;
     await new Promise((r) => setTimeout(r, Math.min(380, deadline - Date.now())));
@@ -3837,7 +3965,7 @@ async function waitForSessionIdle(sessionId, maxWaitMs = 4200) {
 async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [], rawSkills = undefined, requestedVideoModel = undefined, { interrupt = false, resumeOnly = false, resolution: requestedResolution = undefined } = {}) {
   await ensureMediaServer();
   const selected = normalizeModelId(requestedModel);
-  const nextVideoModel = requestedVideoModel !== undefined && requestedVideoModel !== "" ? normalizeVideoGenModel(requestedVideoModel) : "";
+  let nextVideoModel = requestedVideoModel !== undefined && requestedVideoModel !== "" ? normalizeVideoGenModel(requestedVideoModel) : "";
   const nextResolution = requestedResolution !== undefined && requestedResolution !== "" ? normalizeResolution(requestedResolution) : "";
   if (resumeOnly && interrupt) throw new AppError("video/bad-request", "继续生成不能同时打断任务");
   if (!resolveAuth()) {
@@ -3851,10 +3979,7 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
   const activeAuth = await resolvedAuth();
   const activeScope = authScopeMeta(activeAuth);
   let job = findScopedJob(sessionId, activeScope);
-  let liveSession = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: 10000 }).catch((err) => {
-    if (resumeOnly) throw err;
-    return null;
-  });
+  let liveSession = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: 10000 });
   if (!job && liveSession) {
     const diskCandidate = findJob(sessionId, activeScope.profile_key);
     if (canRebindJobAfterCloudVerify(diskCandidate, activeAuth, activeScope)) {
@@ -3871,12 +3996,18 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     }
   }
   if (resumeOnly && liveStatus === "terminated") throw new AppError("video/terminated", "该会话已关闭，请打开新草稿");
-  if (job?.cancel_pending || (resumeOnly && liveStatus !== "idle")) {
+  const pending = job?.pending_create;
+  if (job?.cancel_pending || (resumeOnly && liveStatus !== "idle" && !(pending && liveStatus === "running"))) {
     throw new AppError("video/not-ready", "当前会话尚未确认可继续，请刷新状态后重试");
   }
   const prevModel = sessionDirectorId(liveSession, job);
   const { model: nextModel } = await resolveDirectorForSend(selected || prevModel, { existing: true });
-  const wasRunning = liveStatus === "running" || liveStatus === "rescheduling" || (!liveStatus && job?.status === "running");
+  const checkedResources = pending ? await checkPendingCreation(job, liveSession) : null;
+  if (pending) {
+    nextVideoModel ||= job.spec.video_model;
+    rawSkills ??= job.spec.skill_ids;
+  }
+  const wasRunning = !pending && (liveStatus === "running" || liveStatus === "rescheduling" || (!liveStatus && job?.status === "running"));
   let didInterrupt = Boolean(interrupt && wasRunning);
   let isSteering = Boolean(wasRunning && !didInterrupt);
 
@@ -3887,86 +4018,110 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
   }
 
   const resolvedSkills = Array.isArray(rawSkills) ? await resolveSessionSkills(rawSkills) : null;
-  const prevVideoModel = job?.spec?.video_model || "auto";
+  const prevVideoModel = (pending ? pending.applied_video_model : job?.spec?.video_model) || "auto";
   const agentPatch = {};
-  if (selected && nextModel !== prevModel) agentPatch.model = nextModel;
+  if (pending?.set_director || (selected && nextModel !== prevModel)) agentPatch.model = nextModel;
   if (nextVideoModel && nextVideoModel !== prevVideoModel) agentPatch.tools = buildAgentToolset(nextVideoModel);
   if (resolvedSkills) agentPatch.skills = resolvedSkills.bindings;
   const baseJob = job || { session_id: sessionId, title: sessionId, artifacts: [], downloads: [] };
   const prevNames = Array.isArray(baseJob.spec?.mounted_names) ? baseJob.spec.mounted_names : [];
-  const existingNames = (rawAssets && rawAssets.length) ? await fetchExistingSessionMountNames(sessionId, prevNames, liveSession) : prevNames;
+  const resources = checkedResources || (rawAssets?.length ? await sessionResources(sessionId, liveSession, baseJob.resume_mounts) : []);
+  const existingNames = sessionMountNames(resources, prevNames);
   // Resources and events are separate CAS writes. Reuse only previously confirmed
   // mounts whose content, cloud file id and path still match the same session.
-  const reusable = resumeOnly ? (baseJob.resume_mounts || []).filter((m) =>
-    liveSession.resources?.some?.((r) => r.file_id === m.file_id && r.mount_path === m.mount_path)) : null;
+  const initialMounts = pending?.mounts || [];
+  const reusable = [...initialMounts, ...confirmedMounts(baseJob.resume_mounts || [], resources)];
   const mounted = await uploadAssets(rawAssets, existingNames, reusable);
   const usedSet = new Set([...existingNames, ...mounted.map((m) => m.filename)]);
   if (resumeOnly && (mounted.length || resolvedSkills)) {
     // Uploading large inputs may take minutes. Check again before changing the session.
     const latest = await api(`/sessions/${encodeURIComponent(sessionId)}`, { timeout: 10000 });
-    if (latest?.status !== "idle") throw new AppError("video/not-ready", "会话状态已变化，请刷新后重试");
+    if (pending) await checkPendingCreation(job, latest);
+    else if (latest?.status !== "idle") throw new AppError("video/not-ready", "会话状态已变化，请刷新后重试");
   }
   const confirmed = [];
-  const partialFailure = (err) => {
-    if (!resumeOnly || (!confirmed.length && !Object.keys(agentPatch).length)) return err;
-    const current = findScopedJob(sessionId, activeScope) || baseJob;
-    if (confirmed.length) upsertJob({ ...current, ...activeScope, resume_mounts: confirmed }, activeScope.profile_key);
-    err.partial = true;
-    return err;
+  let settingsApplied = false;
+  const nextSpec = {
+    ...baseJob.spec,
+    model: nextModel,
+    ...(nextVideoModel ? { video_model: nextVideoModel } : {}),
+    ...(resolvedSkills ? { skill_ids: resolvedSkills.ids, skill_names: resolvedSkills.names } : {})
   };
-  try {
-    for (const m of mounted) {
-      if (!reusable?.includes(m)) await attachSessionFileWithRetry(sessionId, m, usedSet);
-      confirmed.push(m);
-    }
-    if (Object.keys(agentPatch).length) {
-      try { await applySessionAgentPatch(sessionId, agentPatch); }
-      catch (err) { if (!isSteering || agentPatch.model || err.recovery) throw err; }
-    }
-  } catch (err) { throw partialFailure(err); }
-  const assetSection = mounted.length
-    ? `\n\n## 新增本地素材（已挂载至沙箱，可直接读取剪辑/抽帧/混流）\n${mounted.map((m) => `- ${m.mount_path}（${m.filename}）`).join("\n")}`
-    : "";
-  const skillSection = resolvedSkills?.names?.length
-    ? `\n\n## 本轮启用的 Skills\n${resolvedSkills.names.map((n) => `- ${n}`).join("\n")}`
-    : "";
-  const resSection = nextResolution
-    ? (() => {
-        const curAspect = baseJob.spec?.aspect_ratio || "16:9";
-        const [rw, rh] = dimensionsForSpec(curAspect, nextResolution);
-        return `\n\n## 目标分辨率要求\n- 请将新生成的 \`VideoGen\` 镜头设为 \`resolution: "${nextResolution}"\`，并将成片统一渲染输出为 **${rw}x${rh}**（${nextResolution}）。`;
-      })()
-    : "";
-  const hasExistingVideo = (baseJob.artifacts || []).some((a) => /\.(mp4|mov|webm)$/iu.test(a.filename || ""));
-  const buildPivotText = () =>
-    `打断重调：\n${instruction.trim()}${resSection}${assetSection}${skillSection}\n\n用户已主动终止上一轮正在执行的耗时步骤以调整方向。请复用 /data/work 中仍可保留的基础工程文件，立即按以上最新要求调整分镜/风格/镜头并完成成片渲染与交付。`;
-  let messageText = didInterrupt
-    ? buildPivotText()
-    : (isSteering
-      ? `插话补充：\n${instruction.trim()}${resSection}${assetSection}${skillSection}\n\n当前任务正在制作中，请保留已就绪的进度与素材，立即按以上插话补充调整后续镜头、剪辑或画面细节并完成交付（无需废弃已完成工作重头返工）。`
-      : (resumeOnly || !hasExistingVideo
-        ? `继续完成视频制作：\n${instruction.trim()}${resSection}${assetSection}${skillSection}\n\n上一轮任务已终止或未完成成片交付。请检查 /data/work 中已有可用的工程与素材（避免重复耗时生成已完好的文件），按以上要求补齐缺失镜头并用 -movflags +faststart 渲染交付 MP4、封面图与 <slug>-workbench.json。`
-        : `修改意见：\n${instruction.trim()}${resSection}${assetSection}${skillSection}\n\n在现有工程上修改剪辑/序列帧/合成，同步更新 <slug>-workbench.json，用 -movflags +faststart 重新渲染，并交付带新版本后缀（-v2/-v3）的 MP4 和封面。`));
 
-  let sendRes = null;
-  try {
-    sendRes = await sendMessage(sessionId, messageText, { steer: !resumeOnly });
-  } catch (err) {
-    if (resumeOnly) throw partialFailure(err); // No interrupt or fallback to steering.
-    const msg = String(err?.message || "");
-    // 若当前空间/账号未命中 session_interjection 灰度，或上一轮 cancelling 尚未彻底释放槽位导致返回 409，自动等待/终止后重试一次
-    if (/HTTP 409|conflict|cancel or wait/iu.test(msg) && !/tool confirmation|custom tool result/iu.test(msg)) {
+  function revisionText() {
+    if (pending) {
+      return buildBrief({
+        ...nextSpec,
+        resolution: nextResolution || nextSpec.resolution,
+        prompt: job.prompt + "\n\n" + instruction.trim(),
+        _mounted: [...new Set([...initialMounts, ...mounted])],
+        _skillNames: resolvedSkills?.names,
+        _hasShotcraft: resolvedSkills?.hasShotcraft
+      });
+    }
+    const assetSection = mounted.length
+      ? `\n\n## 新增本地素材（已挂载至沙箱，可直接读取剪辑/抽帧/混流）\n${mounted.map((m) => `- ${m.mount_path}（${m.filename}）`).join("\n")}`
+      : "";
+    const skillSection = resolvedSkills?.names?.length
+      ? `\n\n## 本轮启用的 Skills\n${resolvedSkills.names.map((n) => `- ${n}`).join("\n")}`
+      : "";
+    const resSection = nextResolution
+      ? (() => {
+          const curAspect = baseJob.spec?.aspect_ratio || "16:9";
+          const [rw, rh] = dimensionsForSpec(curAspect, nextResolution);
+          return `\n\n## 目标分辨率要求\n- 请将新生成的 \`VideoGen\` 镜头设为 \`resolution: "${nextResolution}"\`，并将成片统一渲染输出为 **${rw}x${rh}**（${nextResolution}）。`;
+        })()
+      : "";
+    const hasExistingVideo = (baseJob.artifacts || []).some((a) => /\.(mp4|mov|webm)$/iu.test(a.filename || ""));
+    const details = instruction.trim() + resSection + assetSection + skillSection;
+    if (didInterrupt) return `打断重调：\n${details}\n\n用户已主动终止上一轮正在执行的耗时步骤以调整方向。请复用 /data/work 中仍可保留的基础工程文件，立即按以上最新要求调整分镜/风格/镜头并完成成片渲染与交付。`;
+    if (isSteering) return `插话补充：\n${details}\n\n当前任务正在制作中，请保留已就绪的进度与素材，立即按以上插话补充调整后续镜头、剪辑或画面细节并完成交付（无需废弃已完成工作重头返工）。`;
+    if (resumeOnly || !hasExistingVideo) return `继续完成视频制作：\n${details}\n\n上一轮任务已终止或未完成成片交付。请检查 /data/work 中已有可用的工程与素材（避免重复耗时生成已完好的文件），按以上要求补齐缺失镜头并用 -movflags +faststart 渲染交付 MP4、封面图与 <slug>-workbench.json。`;
+    return `修改意见：\n${details}\n\n在现有工程上修改剪辑/序列帧/合成，同步更新 <slug>-workbench.json，用 -movflags +faststart 重新渲染，并交付带新版本后缀（-v2/-v3）的 MP4 和封面。`;
+  }
+
+  async function sendRevision() {
+    const steer = !resumeOnly && !pending;
+    try {
+      return await sendMessage(sessionId, revisionText(), { steer });
+    } catch (err) {
+      // Only ordinary revisions can fall back to interrupting a busy session.
+      if (!steer || err.httpStatus !== 409 || /tool confirmation|custom tool result/iu.test(err.message)) throw err;
       if (isSteering) {
-        await api(`/sessions/${encodeURIComponent(sessionId)}/cancel`, { method: "POST" }).catch(() => null);
+        await api(`/sessions/${encodeURIComponent(sessionId)}/cancel`, { method: "POST" });
         didInterrupt = true;
         isSteering = false;
-        messageText = buildPivotText();
       }
       await waitForSessionIdle(sessionId, 6000);
-      sendRes = await sendMessage(sessionId, messageText, { steer: true });
-    } else {
-      throw err;
+      return sendMessage(sessionId, revisionText(), { steer: true });
     }
+  }
+
+  let sendRes;
+  try {
+    for (const m of mounted) {
+      if (!reusable.includes(m)) await attachSessionFileWithRetry(sessionId, m, usedSet);
+      if (!initialMounts.includes(m)) confirmed.push(m);
+    }
+    if (Object.keys(agentPatch).length) {
+      await applySessionAgentPatch(sessionId, agentPatch);
+      settingsApplied = true;
+    }
+    sendRes = await sendRevision();
+  } catch (err) {
+    if (!confirmed.length && !settingsApplied) throw err;
+    const current = findScopedJob(sessionId, activeScope) || baseJob;
+    const changes = { ...current, ...activeScope };
+    if (confirmed.length) changes.resume_mounts = confirmed;
+    if (settingsApplied) {
+      changes.spec = nextSpec;
+      if (pending) changes.pending_create = { ...pending, set_director: false, applied_video_model: nextVideoModel };
+    }
+    upsertJob(changes, activeScope.profile_key);
+    err.partial = true;
+    err.attachedCount = confirmed.length;
+    err.settingsApplied = settingsApplied;
+    throw err;
   }
 
   const receipt = Array.isArray(sendRes?.data) ? sendRes.data.find((d) => d?.type === "user.message") : null;
@@ -3995,12 +4150,9 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     ...(liveCredits !== null ? { credits_used: liveCredits } : {}),
     transcript: [...prevTranscript, optimisticEntry].slice(-150),
     spec: {
-      ...(baseJob.spec || {}),
-      ...(selected || prevModel ? { model: nextModel } : {}),
-      ...(nextVideoModel ? { video_model: nextVideoModel } : {}),
+      ...nextSpec,
       ...(nextResolution ? { resolution: nextResolution } : {}),
-      ...(mergedNames.length ? { mounted_names: mergedNames } : {}),
-      ...(resolvedSkills ? { skill_ids: resolvedSkills.ids, skill_names: resolvedSkills.names } : {})
+      ...(mergedNames.length ? { mounted_names: mergedNames } : {})
     },
     status: "running",
     last_submit_at: nowIso,
@@ -4010,6 +4162,7 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     terminated: false,
     require_delivery: resumeOnly || (isSteering && Boolean(baseJob.require_delivery)),
     recoverable_transient_error_id: null,
+    pending_create: undefined,
     resume_mounts: [],
     failure_reason: null,
     revisions: isSteering ? (job?.revisions || 0) : (job?.revisions || 0) + 1
@@ -4984,11 +5137,12 @@ async function saveCredential({ token, base_url, kind }) {
   const entry = { token: value, kind: k, base_url: base, saved_at: new Date().toISOString() };
   profiles[pk] = entry;
   writePrivateJson(CRED_FILE, { active_profile: pk, profiles });
+  if (!sameCredentials(before, resolveAuth())) connectionVersion++;
   MODEL_CACHE.clear();
   SKILL_CACHE.clear();
   const status = await authStatus();
   const after = resolveAuth();
-  if (before?.token === value && after?.token === value && before.kind === after.kind && before.base_url === after.base_url) {
+  if (before?.token === value && sameCredentials(before, after)) {
     status.same_connection = true;
   }
   return status;
@@ -5016,6 +5170,7 @@ async function clearCredential() {
   } else {
     try { rmSync(CRED_FILE, { force: true }); } catch { /* ignore */ }
   }
+  connectionVersion++;
   MODEL_CACHE.clear();
   SKILL_CACHE.clear();
   return authStatus();
@@ -5398,8 +5553,12 @@ function submissionFailure(err, args, locale = detectHostLocale()) {
     if (validModelId(id)) modelId = id;
     const label = VIDEO_GEN_MODELS.find(m => m.id === id)?.display_name || modelId || "";
     message = tr(`视频生成模型 ${label} 不可用，请切换视频模型后重新发送。`, `Video model ${label} is unavailable. Switch video models and send again.`, `影片生成模型 ${label} 無法使用，請切換影片模型後重新傳送。`, `동영상 모델 ${label}을 사용할 수 없습니다. 모델을 변경하고 다시 보내세요.`);
+  } else if (code === "video/connection-changed") {
+    message = tr("账号、网关或工作区已切换，提交已停止。请核对当前连接后重试。", "Submission stopped because the account, gateway or workspace changed. Check the connection before retrying.", "帳戶、閘道或工作區已切換，提交已停止。請核對目前的連線後重試。", "계정, 게이트웨이 또는 워크스페이스가 변경되어 제출을 중단했습니다. 연결을 확인한 후 다시 시도하세요.");
   } else if (recovery === "account") {
     message = tr("请检查账号凭据和工作区权限后重试。", "Check your credentials and workspace access before retrying.", "請檢查帳戶憑據和工作區權限後重試。", "계정 인증 정보와 워크스페이스 권한을 확인한 후 다시 시도하세요.");
+  } else if (recovery === "confirm-credit") {
+    message = tr("请先在 Qoder 中确认使用通用 Credits 付费，再重新提交。", "Confirm the use of general Credits for paid usage in Qoder, then submit again.", "請先在 Qoder 中確認使用通用 Credits 付費，再重新提交。", "Qoder에서 일반 크레딧을 사용한 유료 결제를 확인한 후 다시 제출하세요.");
   } else if (recovery === "credit" || recovery === "billing") {
     message = tr("请检查当前账号的套餐和 Credits 余额后重试。", "Check your plan and Credits balance before retrying.", "請檢查目前帳戶的方案和 Credits 餘額後重試。", "요금제와 크레딧 잔액을 확인한 후 다시 시도하세요.");
   } else if (err?.httpStatus === 429) {
@@ -5407,7 +5566,10 @@ function submissionFailure(err, args, locale = detectHostLocale()) {
   } else if (err?.httpStatus || ["video/network", "video/timeout", "video/non-json", "video/internal"].includes(code)) {
     message = tr("暂时无法提交，请检查网络和任务设置后重试。", "Could not submit. Check your connection and task settings, then retry.", "暫時無法提交，請檢查網絡和任務設定後重試。", "제출할 수 없습니다. 네트워크와 작업 설정을 확인하고 다시 시도하세요.");
   }
-  if (err?.partial) message += " " + tr("部分配置或素材可能已生效，请先核对原工程。", "Some changes may already be in the project. Check it before retrying.", "部分設定或素材可能已生效，請先核對原專案。", "일부 변경 사항이 이미 적용되었을 수 있습니다. 먼저 프로젝트를 확인하세요.");
+  const count = err?.attachedCount;
+  if (err?.sessionCreated) message += " " + tr("已保留云端会话，重新提交相同简报时会先核对会话状态。", "The cloud session was saved. Resubmitting the same brief checks its status first.", "已保留雲端工作階段，重新提交相同簡報時會先核對狀態。", "클라우드 세션을 저장했습니다. 같은 요청을 다시 제출하면 먼저 세션 상태를 확인합니다.");
+  if (count) message += " " + tr(`已挂载 ${count} 个附件。`, `Already mounted ${count} ${count === 1 ? "attachment" : "attachments"}.`, `已掛載 ${count} 個附件。`, `첨부 파일 ${count}개가 이미 연결되었습니다.`);
+  if (err?.settingsApplied) message += " " + tr("会话设置已更新。", "Session settings were updated.", "工作階段設定已更新。", "세션 설정이 업데이트되었습니다.");
   return { code, message, recovery, modelId, partial: err?.partial };
 }
 
@@ -5534,7 +5696,7 @@ async function reconcileLegacyJobsForScope(auth) {
 
   // Reconcile any pre-upgrade jobs or rotated empty-userId / PAT token jobs in state-*.json via cloud ownership verification
   for (const j of initialState.jobs) {
-    if (!j?.session_id) continue;
+    if (!j?.session_id || j.pending_create) continue;
     const needsCloudRebind =
       !hasConcreteAccountScope(j.account_scope) ||
       (isEphemeralSdkTokenScope(j.account_scope) && j.account_scope !== scope.account_scope);
@@ -5559,7 +5721,7 @@ async function reconcileLegacyJobsForScope(auth) {
     const parsed = readJson(src.path);
     const sourceJobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
     for (const rawJob of sourceJobs) {
-      if (!rawJob?.session_id || seenIds.has(rawJob.session_id) || checkedIds.has(rawJob.session_id) || newlyCheckedIds.has(rawJob.session_id)) {
+      if (!rawJob?.session_id || rawJob.pending_create || seenIds.has(rawJob.session_id) || checkedIds.has(rawJob.session_id) || newlyCheckedIds.has(rawJob.session_id)) {
         continue;
       }
       if (src.regionalVpcOnly) {
@@ -5654,7 +5816,7 @@ async function reconcileLegacyJobsForScope(auth) {
 
   if (verifiedInPlaceIds.size > 0) {
     freshState.jobs = freshState.jobs.map((cur) => {
-      if (!cur?.session_id || !verifiedInPlaceIds.has(cur.session_id)) return cur;
+      if (!cur?.session_id || cur.pending_create || !verifiedInPlaceIds.has(cur.session_id)) return cur;
       const stillNeedsRebind =
         !hasConcreteAccountScope(cur.account_scope) ||
         (isEphemeralSdkTokenScope(cur.account_scope) && cur.account_scope !== scope.account_scope);
@@ -5734,17 +5896,25 @@ function currentWorkspaceJobs(realAuth) {
 }
 
 async function callTool(name, args = {}) {
-  if (!["video_create", "video_revise", "video_workbench_export"].includes(name)) return dispatchTool(name, args);
+  const submitting = ["video_create", "video_revise", "video_workbench_export"].includes(name);
+  // Sign-in may finish while the host resolves credentials for this request.
+  const start = { version: connectionVersion, workspace: currentWorkspace() };
+  await refreshHostAuthCache();
+  if (!submitting && !(name === "video_status" && args.allow_auto_resume === true)) return dispatchTool(name, args);
   try {
-    return await dispatchTool(name, args);
+    checkConnection(start);
+    const auth = resolveAuth();
+    const scope = auth ? authScopeMeta(auth) : null;
+    const openapi = auth?.kind === "sa_key" ? openapiFor(auth.base_url) : null;
+    return await submission.run({ ...start, auth, scope, openapi }, () => dispatchTool(name, args));
   } catch (err) {
+    if (!submitting) throw err;
     const { code, message, ...details } = submissionFailure(err, args, detectHostLocale(args.locale));
     return failure(code, message, details);
   }
 }
 
 async function dispatchTool(name, args) {
-  await refreshHostAuthCache();
   const locale = detectHostLocale(args?.locale);
   const tr = (zh, en, zhHK, koKR) => T({ zh, en, "zh-HK": zhHK, "ko-KR": koKR }, locale);
   switch (name) {
