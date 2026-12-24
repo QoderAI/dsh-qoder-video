@@ -213,7 +213,7 @@ export class AppError extends Error {
 }
 
 export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstance {
-  const PLUGIN_VERSION = options.pluginVersion || "0.1.1";
+  const PLUGIN_VERSION = options.pluginVersion || "0.1.2";
   const RESOURCE_URI = "ui://qoder-video/app.html";
   const DEFAULT_BASE_URL = "https://api.qoder.com/api/v1/cloud";
   const CN_BASE_URL = "https://api.qoder.com.cn/api/v1/cloud";

@@ -6,7 +6,7 @@
 
 export const PLUGIN_NAME = 'qoder-video'
 export const PLUGIN_PACKAGE = '@qoder-ai/dsh-qoder-video'
-export const PLUGIN_VERSION = '0.1.1'
+export const PLUGIN_VERSION = '0.1.2'
 export const DEFAULT_ENTRY_ID = 'qoder-video'
 
 export const API_BASE_PATH = '/api/qoder-video'
