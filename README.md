@@ -114,6 +114,8 @@
 
 模型停用或下架时，工作台会保留草稿和附件。切换导演对话模型不会改变视频生成模型。如果云端已创建会话但拒绝了模型配置，可在原账号和工作区切换模型后重新发送相同简报和附件。工作台会核对首条消息和已挂载的文件，复用未发送的会话。提交期间切换账号、网关或工作区会中止后续请求。
 
+如果发送结果或附件状态无法确认，请先查看原任务，避免重复生成。确认需要另建会话时，可在工作台选择「确认另建会话并发送」，或在原创建命令加上 `--restart-from <session_id>`，DSH 工具对应参数为 `restart_from`。原云端会话不会被取消。
+
 模型列表为空或加载失败时，可刷新或检查账号配置。遇到限流请稍后重试。若提示需要确认使用通用 Credits，请先在 Qoder 中确认付费，再重新提交。
 
 ### 2. 普通会话工具集与 HappyWan 黄金提示词公式
@@ -146,7 +148,7 @@
 | 命令 | 作用 |
 |---|---|
 | `/qoder-video` | 查看当前连接状态、区域网关、默认模型/分辨率与最近 5 条视频任务 |
-| `/qoder-video create [--res 720P\|1080P\|480P] [--ratio 16:9\|9:16\|1:1] [--vmodel <id>] [--model <id>] [--asset <path>] [--shotcraft] <简报>` | 直接从命令行或输入框发起云端视频生成任务 |
+| `/qoder-video create [--res 720P\|1080P\|480P] [--ratio 16:9\|9:16\|1:1] [--vmodel <id>] [--model <id>] [--restart-from <session_id>] [--asset <path>] [--shotcraft] <简报>` | 直接从命令行或输入框发起云端视频生成任务 |
 | `/qoder-video status <session_id>` | 查看指定任务的四阶段进度、Credits 消耗与已交付文件 |
 | `/qoder-video list [limit]` | 列出当前区域空间下的历史视频任务 |
 | `/qoder-video revise <session_id> [--model <id>] [--interrupt\|--resume] [修改意见]` | 对运行中任务实时插话（加 `--interrupt` 立即打断转向），或对已完成成片发起增量改片 |

@@ -567,7 +567,7 @@ describe('Director selection across Studio RPC, DSH tools and slash commands', (
   })
 
   it('reuses confirmed mounts after a rejected director change for steering, revision and resume', async t => {
-    const { gateway, rpc } = await setup(t)
+    const { gateway, rpc } = await setup(t, { model: 'ultimate' })
     for (const mode of ['steer', 'revise', 'resume']) {
       const id = (await rpc('video_create', { prompt: mode })).structuredContent.value.session_id
       const session = gateway.sessions.get(id)!
@@ -597,7 +597,7 @@ describe('Director selection across Studio RPC, DSH tools and slash commands', (
   })
 
   it('retains a rejected creation and reuses its session and files only for the unsent draft', async t => {
-    const { gateway, rpc } = await setup(t)
+    const { gateway, rpc } = await setup(t, { model: 'ultimate' })
     const draft = { prompt: 'First brief', assets: [join(REPO_ROOT, 'icon.svg')] }
     gateway.intercept = (method, path) => method === 'POST' && /^\/sessions\/[^/]+$/.test(path)
       ? { status: 400, body: { error: { message: 'invalid video model key' } } } : undefined
@@ -681,7 +681,7 @@ describe('Director selection across Studio RPC, DSH tools and slash commands', (
   })
 
   it('preserves an applied director when posting the revision fails and no new director is selected', async t => {
-    const { gateway, rpc } = await setup(t)
+    const { gateway, rpc } = await setup(t, { model: 'ultimate' })
     const { session_id } = (await rpc('video_create', { prompt: 'Original' })).structuredContent.value
     const session = gateway.sessions.get(session_id)!
     const draft = { session_id, instruction: 'Edit', assets: [join(REPO_ROOT, 'icon.svg')] }

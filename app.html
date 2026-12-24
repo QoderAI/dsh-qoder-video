@@ -4353,7 +4353,9 @@ var MODE_NAME_MAP = {
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
         body: JSON.stringify(params),
         signal: ctrl ? ctrl.signal : undefined
-      }).then(function (r) { return r.json(); }).catch(function () {
+      }).then(function (r) { return r.json(); }).catch(function (err) {
+        if (err.name === "AbortError") throw new Error(L("请求超时，请先检查任务状态。", "Request timed out. Check the task before retrying."));
+        if (err.name === "SyntaxError") throw new Error(L("工作台返回了无效的响应。", "The studio returned an invalid response."));
         throw new Error(L4("暂时无法连接工作台，请检查网络后重试。", "Could not reach the studio. Check your connection and retry.", "暫時無法連接工作台，請檢查網絡後重試。", "스튜디오에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요."));
       }).finally(function () {
         if (tmr) clearTimeout(tmr);
@@ -4466,13 +4468,17 @@ var MODE_NAME_MAP = {
       ? L("展开为全窗口视频工作台", "Expand to full-window Qoder Video Studio")
       : L("切回内嵌视图（恢复宿主顶部标题栏与左侧常驻导航以便跨屏幕拖动窗口）", "Return to inline card view");
   }
+  var localizedTools = new Set(["open_video_studio", "video_auth", "video_status", "video_models",
+    "video_skills", "video_create", "video_revise", "video_workbench_export"]);
   async function callTool(name, args, timeoutMs) {
-    var r = await rpc("tools/call", { name: name, arguments: Object.assign({ locale: S.locale }, args) }, timeoutMs);
+    var input = localizedTools.has(name) ? Object.assign({ locale: S.locale }, args) : args;
+    var r = await rpc("tools/call", { name: name, arguments: input }, timeoutMs);
     if (r && r.structuredContent && r.structuredContent.ok) return r.structuredContent.value;
     var failure = r && r.structuredContent && r.structuredContent.error;
     var err = new Error((failure && failure.message) || L("操作失败", "Operation failed"));
     if (failure) {
       err.code = failure.code;
+      err.restartFrom = failure.restartFrom;
       err.recovery = failure.recovery;
       err.modelId = failure.modelId;
     }
@@ -4498,6 +4504,7 @@ var MODE_NAME_MAP = {
   $("errClose").onclick = function () { clearErrBySource(""); };
 
   function updateDirectors(catalog) {
+    S.catalogUnavailable = !catalog || (catalog.model_source || catalog.source) === "unavailable";
     S.models = catalog && Array.isArray(catalog.models) ? catalog.models : [];
     S.defaultModel = (catalog && catalog.default_model) || (S.models[0] && S.models[0].id) || "";
   }
@@ -4523,11 +4530,6 @@ var MODE_NAME_MAP = {
   }
 
   function showSubmissionError(err) {
-    // Older plugin hosts may return only the wire message.
-    if (/Field 'model' must reference an (available|enabled) model/i.test(err.message)) {
-      err.recovery = "director";
-      err.message = L4("导演对话模型不可用，请切换后重新发送。", "This director chat model is unavailable. Switch models and send again.", "導演對話模型無法使用，請切換後重新傳送。", "감독 대화 모델을 변경한 후 다시 보내세요.");
-    }
     var kind = err.recovery;
     var label = err.message;
     if (kind === "director" && err.modelId) {
@@ -4571,7 +4573,18 @@ var MODE_NAME_MAP = {
         };
         retry.replaceWith(select);
       });
-      retry.click();
+      if (err.code !== "video/director-catalog" && err.code !== "video/no-directors") retry.click();
+    } else if (kind === "restart" && err.restartFrom) {
+      var job = currentJob();
+      if (!job) {
+        button(L4("确认另建会话并发送", "Send in a separate session", "確認另建會話並傳送", "새 세션에서 전송"), function () {
+          submit(false, null, err.restartFrom);
+        });
+      } else {
+        button(L4("复制到新草稿", "Copy to a new draft", "複製到新草稿", "새 초안으로 복사"), function () {
+          prefillDraftFromJob(job);
+        });
+      }
     } else if (kind === "video") {
       button(L4("切换视频模型", "Switch video model", "切換影片模型", "동영상 모델 변경"), function (e) {
         e.stopPropagation();
@@ -5002,6 +5015,12 @@ listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted
   }
 
   function renderModelList() {
+    if (!S.models.length) {
+      $("modelList").textContent = S.catalogUnavailable
+        ? L4("模型列表加载失败，请刷新。", "Could not load models. Refresh to retry.", "模型清單載入失敗，請重新整理。", "모델 목록을 새로 고치세요.")
+        : L4("当前没有可用的导演模型。", "No enabled director models.", "目前沒有可用的導演模型。", "사용 가능한 감독 모델이 없습니다.");
+      return;
+    }
     var cur = displayedDirector();
     $("modelList").innerHTML = (S.models || []).map(function (m) {
       var on = m.id === cur ? " on" : "";
@@ -7202,7 +7221,9 @@ if (b2) { b2.disabled = false; b2.innerHTML = qicon("rocket") + ' ' + L("导出�
       S.wb.future = [];
 scrTop.innerHTML = '<span class="scr-path">' + L("正在加载逐帧多轨工程…", "Loading multi-track frame project…") + '</span>';
       scrBody.innerHTML = '<div style="margin:auto;color:var(--screen-muted);font-size:var(--font-size-sm);line-height:var(--font-size-sm--line-height);display:flex;align-items:center;gap:8px"><span class="pulse-dot"></span>' + L("正在初始化多轨逐帧时间轴…", "Initializing multi-track frame timeline…") + '</div>';
+      var workspace = S.workspaceSeq;
       callTool("video_workbench_load", { session_id: job.session_id }).then(function (res) {
+        if (workspace !== S.workspaceSeq) return;
         S.wb.loading = false;
         if (S.current !== job.session_id) return;
         S.wb.project = res.project;
@@ -7214,6 +7235,7 @@ scrTop.innerHTML = '<span class="scr-path">' + L("正在加载逐帧多轨工程
         S.wb.selClipId = firstCap ? firstCap.id : "";
         if (S.tab === "workbench") renderWorkspace();
       }).catch(function (err) {
+        if (workspace !== S.workspaceSeq) return;
         S.wb.loading = false;
         showErr(L("加载逐帧工作台失败：", "Failed to load Frame Workbench: ") + err.message);
       });
@@ -7481,7 +7503,17 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     ++S.workspaceSeq;
     ++S.jobOpSeq;
     stopPoll();
+    S.drafts.forEach(function (draft) { releasePreviews(draft.assets); });
     S.drafts.clear();
+    wbStopPlay();
+    clearTimeout(S.wb.saveTimer);
+    Object.assign(S.wb, { project: null, sessionId: null, history: [], future: [], loading: false, nativeInfo: null });
+    S.jobs = [];
+    S.current = null;
+    S.selectedSkills = [];
+    $("styleField").value = "";
+    $("assetInput").value = "";
+    S.skillsTouched = false;
     $("draft").value = "";
     clearMountedAssets();
     if (S.bgPollTimer) { clearTimeout(S.bgPollTimer); S.bgPollTimer = null; }
@@ -7874,10 +7906,14 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addManualAssetPath(); }
   });
 
-  function clearMountedAssets() {
-    S.assets.forEach(function (a) {
+  function releasePreviews(assets) {
+    assets.forEach(function (a) {
       if (a.thumbUrl && window.URL && URL.revokeObjectURL) URL.revokeObjectURL(a.thumbUrl);
     });
+  }
+
+  function clearMountedAssets() {
+    releasePreviews(S.assets);
     S.assets = [];
     renderMounted();
   }
@@ -7964,7 +8000,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(false); }
   });
 
-  async function submit(interruptMode, quickResume) {
+  async function submit(interruptMode, quickResume, restartFrom) {
     var sid = S.current;
     var workspace = S.workspaceSeq;
     var curJob = currentJob();
@@ -8010,6 +8046,7 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
         if (S.dur) args.duration_seconds = Number(S.dur);
         if ($("styleField").value.trim()) args.style = $("styleField").value.trim();
         if (readyPaths.length) args.assets = readyPaths;
+        if (restartFrom) args.restart_from = restartFrom;
         job = await callTool("video_create", args, 240000);
       }
       if (workspace !== S.workspaceSeq) return;
@@ -8033,7 +8070,11 @@ wbNat.textContent = L("✓ 已启动 5198", "✓ Launched :5198");
         ++S.jobOpSeq;
         $("errBanner").classList.add("hidden");
         S.pollFailures = 0;
-        if (!sid) selectJob(job.session_id);
+        if (!sid) {
+          S.selectedDirector = "";
+          S.skillsTouched = false;
+          selectJob(job.session_id);
+        }
         else {
           if (revArgs.model === S.selectedDirector) S.selectedDirector = "";
           if (revArgs.skills && JSON.stringify(revArgs.skills) === JSON.stringify(S.selectedSkills)) S.skillsTouched = false;
@@ -8138,32 +8179,52 @@ $("sendBtn").onclick = function () { submit(false); };
     }
   }
 
-  // Keep unsent text and attachments with the session that owns them.
+  // A saved draft owns its unsent model choices independently of the session.
   function switchComposer(id) {
     if (S.current === id) return;
     clearErrBySource("");
     var text = $("draft").value;
-    if (text || S.assets.length) S.drafts.set(S.current, { text: text, assets: S.assets });
+    var spec = (currentJob() || {}).spec || {};
+    var changed = S.current && (S.videoModel !== (spec.video_model || S.defaultVideoModel) ||
+      S.resolution !== normRes(spec.resolution || S.defaultResolution));
+    if (text || S.assets.length || S.selectedDirector || S.skillsTouched || changed) {
+      S.drafts.set(S.current, {
+        text: text, assets: S.assets, selectedDirector: S.selectedDirector,
+        videoModel: S.videoModel, resolution: S.resolution,
+        skills: S.selectedSkills.slice(), skillsTouched: S.skillsTouched
+      });
+    }
     var saved = S.drafts.get(id);
     S.drafts.delete(id);
     S.current = id;
     $("draft").value = saved ? saved.text : "";
     S.assets = saved ? saved.assets : [];
     renderMounted();
+    if (saved) {
+      S.selectedDirector = saved.selectedDirector;
+      S.videoModel = saved.videoModel;
+      S.resolution = saved.resolution;
+      S.selectedSkills = saved.skills;
+      S.skillsTouched = saved.skillsTouched;
+    }
     autosize();
+    return saved;
   }
 
   function selectJob(id) {
     S.jobOpSeq += 1;
     stopPoll();
     wbStopPlay();
-    switchComposer(id);
+    var same = S.current === id;
+    var restored = switchComposer(id);
     ensureBgPolling();
     var j = currentJob();
-    applyJobModelSelection(j);
+    if (!restored && !same) {
+      applyJobModelSelection(j);
+      S.selectedSkills = j && j.spec && Array.isArray(j.spec.skill_ids) ? j.spec.skill_ids.slice() : [];
+      S.skillsTouched = false;
+    }
     syncParamButtons();
-    if (j && j.spec && Array.isArray(j.spec.skill_ids)) S.selectedSkills = j.spec.skill_ids.slice();
-    S.skillsTouched = false;
     S.selectedFileId = null;
     S.userPinnedTab = false;
     S.liveFollow = true;
@@ -8178,15 +8239,17 @@ $("sendBtn").onclick = function () { submit(false); };
     S.jobOpSeq += 1;
     stopPoll();
     wbStopPlay();
-    switchComposer(null);
+    var restored = switchComposer(null);
     ensureBgPolling();
     S.pollFailures = 0;
-    S.selectedDirector = S.preferredModel;
-    S.videoModel = S.preferredVideoModel || S.defaultVideoModel || "video_happywan_prime";
-    S.resolution = S.preferredResolution || S.defaultResolution || "720P";
+    if (!restored) {
+      S.selectedDirector = S.preferredModel;
+      S.videoModel = S.preferredVideoModel || S.defaultVideoModel || "video_happywan_prime";
+      S.resolution = S.preferredResolution || S.defaultResolution || "720P";
+      S.selectedSkills = [];
+      S.skillsTouched = false;
+    }
     syncParamButtons();
-    S.selectedSkills = [];
-    S.skillsTouched = false;
     S.selectedFileId = null;
     S.userPinnedTab = false;
     renderAll(true);
@@ -8229,7 +8292,8 @@ $("sendBtn").onclick = function () { submit(false); };
         return;
       }
     }
-    if (S.drafts.has(null) || $("draft").value.trim() || S.assets.length) {
+    var unsent = S.drafts.get(null);
+    if ((unsent && (unsent.text || unsent.assets.length)) || $("draft").value.trim() || S.assets.length) {
       showErr(L4("请先处理未发送的草稿和附件。", "Review pending drafts and attachments first.", "請先處理未傳送的草稿和附件。", "먼저 미전송 초안과 첨부 파일을 확인하세요."));
       return;
     }
@@ -8295,6 +8359,7 @@ $("sendBtn").onclick = function () { submit(false); };
           if (S.jobs.length) selectJob(S.jobs[0].session_id);
           else startNewDraft();
         }
+        if (S.drafts.has(id)) releasePreviews(S.drafts.get(id).assets);
         S.drafts.delete(id);
       } else {
         upsertJob(res);

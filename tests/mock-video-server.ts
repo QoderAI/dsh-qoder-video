@@ -8,7 +8,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 export interface MockSessionRecord {
   id: string
   title: string
-  status: 'running' | 'idle'
+  status: 'running' | 'idle' | 'terminated'
   agent_id: string
   environment_id: string
   metadata: Record<string, unknown>
@@ -24,7 +24,11 @@ export interface MockSessionRecord {
 type MockReply = { status: number; body: unknown } | undefined
 
 export interface MockVideoGateway {
-  intercept?: (method: string, path: string) => MockReply | Promise<MockReply>
+  intercept?: ((method: string, path: string, request: {
+    query: URLSearchParams
+    headers: IncomingMessage['headers']
+    json: () => Record<string, any>
+  }) => MockReply | Promise<MockReply>) | undefined
   readonly baseURL: string
   readonly origin: string
   readonly token: string
@@ -133,7 +137,7 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
       return
     }
     const sub = pathname.slice(cloudPrefix.length)
-    const reply = await gateway.intercept?.(req.method ?? '', sub)
+    const reply = await gateway.intercept?.(req.method ?? '', sub, { query: url.searchParams, headers: req.headers, json: parseJson })
     if (reply) return sendJson(res, reply.status, reply.body)
 
     if (req.method === 'GET' && sub === '/models') {

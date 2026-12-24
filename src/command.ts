@@ -1,17 +1,6 @@
 /**
  * `/qoder-video` — full-featured CLI & Chat slash command hub for Qoder Video Studio:
  *
- *   /qoder-video                                       show auth status, defaults & recent jobs
- *   /qoder-video status <session_id>                   inspect one video job's live stage & artifacts
- *   /qoder-video create [flags] <brief>                submit a new cloud video job
- *   /qoder-video list [limit]                          list recent video jobs
- *   /qoder-video revise <session_id> [--interrupt] <instruction>
- *   /qoder-video download <session_id> [dir]           save delivered MP4 & artifacts locally
- *   /qoder-video cancel <session_id> [--archive]       stop or archive a cloud video job
- *   /qoder-video models                                list VideoGen & director orchestration models
- *   /qoder-video skills                                list built-in (video-shotcraft) & cloud skills
- *   /qoder-video auth [verify|clear|<token> [baseURL]] inspect, verify, save, or clear credentials
- *
  * @module dsh-qoder-video/command
  */
 
@@ -25,12 +14,12 @@ const USAGE = [
   'Usage:',
   '  /qoder-video                                                 show connection status, defaults & recent jobs',
   '  /qoder-video status <session_id>                             query live 1/4–4/4 stage, Credits & artifacts',
-  '  /qoder-video create [--res 720P|1080P|480P] [--ratio 16:9|9:16|1:1] [--vmodel <id>] [--model <id>] [--fps 24|30|60] [--asset <path>] [--shotcraft] <brief>',
+  '  /qoder-video create [--res 720P|1080P|480P] [--ratio 16:9|9:16|1:1] [--vmodel <id>] [--model <id>] [--restart-from <session_id>] [--fps 24|30|60] [--asset <path>] [--shotcraft] <brief>',
   '  /qoder-video list [limit]                                    list recent video jobs in current workspace',
   '  /qoder-video revise <session_id> [--model <id>] [--interrupt|--resume] [instruction] live-steer, interrupt, resume, or revise a video job',
   '  /qoder-video download <session_id> [dir] [--file <id>] [--retry] download MP4, cover & source archive locally',
   '  /qoder-video cancel <session_id> [--archive]                 stop a running job (or archive & remove)',
-  '  /qoder-video models                                          list available VideoGen & director models',
+  '  /qoder-video models [--refresh]                              list available VideoGen & director models',
   '  /qoder-video skills                                          list built-in video-shotcraft & workspace skills',
   '  /qoder-video auth [verify|clear|<token> [baseURL]]           check, verify, save, or clear Qoder Cloud credentials',
 ].join('\n')
@@ -83,6 +72,10 @@ function parseCreateTokens(tokens: readonly string[]): Record<string, unknown> {
       params.aspect_ratio = tokens[++i]
     } else if ((t === '--vmodel' || t === '--video-model') && tokens[i + 1]) {
       params.video_model = tokens[++i]
+    } else if (t === '--restart-from') {
+      const id = tokens[++i]
+      if (!id || id.startsWith('--')) throw new Error('Expected a session ID after --restart-from.')
+      params.restart_from = id
     } else if (t === '--model' && tokens[i + 1]) {
       params.model = tokens[++i]
     } else if (t === '--fps' && tokens[i + 1]) {
