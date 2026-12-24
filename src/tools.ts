@@ -7,8 +7,8 @@
  * Main-Session Native Enhancements:
  *   - Resolves relative `assets` and `dir` / `output_dir` paths against the
  *     calling DSH session's `workingDirectory` (`ctx.workingDirectory`).
- *   - Automatically forwards images & files pasted/attached in the latest user
- *     chat message (`use_chat_attachments: true` by default) via `ctx.attachments`.
+ *   - Forwards the latest chat attachments by default on create. Revisions only
+ *     include them when `use_chat_attachments` is explicitly enabled.
  *   - Supports cooperative single-call waiting (`wait: true` on `video_create` /
  *     `video_revise`, and `wait_seconds` on `video_status`) obeying `exec.signal`,
  *     auto-downloading the delivered MP4 & cover PNG so the main-session model
@@ -102,17 +102,17 @@ async function readAllBytes(chunks: AsyncIterable<Uint8Array>): Promise<Buffer> 
  * Extract durable image & file attachments from the latest `user` message of
  * the calling DSH main session and stage them into `STAGE_DIR` for cloud mount.
  */
-async function stageChatAttachmentsFromSession(
+function prepareChatAttachments(
   ctx: Context | undefined,
   callerAgent: unknown,
   core: VideoCoreInstance,
   signal: AbortSignal,
-): Promise<string[]> {
-  if (!ctx || !callerAgent) return []
+): (() => Promise<string[]>) | undefined {
+  if (!ctx || !callerAgent) return undefined
   const session = (callerAgent as {
     session?: { deriveMessages?(): readonly { role?: string; content?: unknown }[] }
   }).session
-  if (typeof session?.deriveMessages !== 'function') return []
+  if (typeof session?.deriveMessages !== 'function') return undefined
 
   const attachments = (ctx as unknown as {
     get(name: string): {
@@ -120,13 +120,13 @@ async function stageChatAttachmentsFromSession(
       readFileStream?(ref: any, sig?: AbortSignal): AsyncIterable<Uint8Array>
     } | undefined
   }).get('attachments')
-  if (!attachments) return []
+  if (!attachments) return undefined
 
   let messages: readonly { role?: string; content?: unknown }[] = []
   try {
     messages = session.deriveMessages()
   } catch {
-    return []
+    return undefined
   }
 
   let latestUserBlocks: readonly Record<string, any>[] | undefined
@@ -137,47 +137,42 @@ async function stageChatAttachmentsFromSession(
       break
     }
   }
-  if (!latestUserBlocks || latestUserBlocks.length === 0) return []
+  if (!latestUserBlocks || latestUserBlocks.length === 0) return undefined
 
-  const stagedPaths: string[] = []
-  let imgIdx = 0
-  let fileIdx = 0
+  // Pin the calling message synchronously. Only the bytes wait for credentials.
+  const blocks = latestUserBlocks.filter(b => b?.attachment).map(b => ({ type: b.type, offloaded: b.offloaded, attachment: { ...b.attachment } }))
+  if (!blocks.length) return undefined
+  return async () => {
+    const stagedPaths: string[] = []
+    let imgIdx = 0
+    let fileIdx = 0
 
-  for (const block of latestUserBlocks) {
-    signal.throwIfAborted()
-    if (block?.type === 'image' && block.offloaded !== true && block.attachment && typeof attachments.readImage === 'function') {
-      try {
+    for (const block of blocks) {
+      signal.throwIfAborted()
+      let filename: string
+      let bytes: Buffer
+      if (block.type === 'image' && !block.offloaded && attachments.readImage) {
         const stored = await attachments.readImage(block.attachment, signal)
-        imgIdx += 1
         const ext = String(stored.ref?.mediaType ?? 'image/png').split('/')[1]?.replace(/[^a-z0-9]/giu, '') || 'png'
-        const filename = String(block.attachment.name || stored.ref?.name || `chat-image-${imgIdx}.${ext}`)
-        const b64 = Buffer.from(stored.data).toString('base64')
-        const { value } = await core.invokeTool<{ staged_path: string }>('video_stage_asset', {
-          filename,
-          data_base64: b64,
-        })
-        if (value?.staged_path) stagedPaths.push(value.staged_path)
-      } catch {
-        if (signal.aborted) throw signal.reason ?? new Error('Aborted')
-      }
-    } else if (block?.type === 'file' && block.attachment && typeof attachments.readFileStream === 'function') {
-      try {
-        const buf = await readAllBytes(attachments.readFileStream(block.attachment, signal))
-        if (buf.byteLength === 0) continue
+        imgIdx += 1
+        filename = String(block.attachment.name || stored.ref?.name || `chat-image-${imgIdx}.${ext}`)
+        bytes = Buffer.from(stored.data)
+      } else if (block.type === 'file' && attachments.readFileStream) {
+        bytes = await readAllBytes(attachments.readFileStream(block.attachment, signal))
+        if (bytes.byteLength === 0) continue
         fileIdx += 1
-        const filename = String(block.attachment.name || `chat-file-${fileIdx}.bin`)
-        const { value } = await core.invokeTool<{ staged_path: string }>('video_stage_asset', {
-          filename,
-          data_base64: buf.toString('base64'),
-        })
-        if (value?.staged_path) stagedPaths.push(value.staged_path)
-      } catch {
-        if (signal.aborted) throw signal.reason ?? new Error('Aborted')
-      }
+        filename = String(block.attachment.name || `chat-file-${fileIdx}.bin`)
+      } else continue
+      signal.throwIfAborted()
+      const { value } = await core.invokeTool<{ staged_path: string }>('video_stage_asset', {
+        filename,
+        data_base64: bytes.toString('base64'),
+      })
+      stagedPaths.push(value.staged_path)
     }
-  }
 
-  return stagedPaths
+    return stagedPaths
+  }
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -332,6 +327,32 @@ export function createQoderVideoTools(
 ): ToolDefinition[] {
   const defaultPollMs = Math.max(20, options.waitPollIntervalMs ?? 12_000)
 
+  async function submit(
+    name: typeof VIDEO_CREATE_TOOL | typeof VIDEO_REVISE_TOOL,
+    args: unknown,
+    exec: Parameters<ToolDefinition['execute']>[1],
+  ) {
+    const { wait, output_dir, use_chat_attachments, ...forward } = args as Record<string, unknown>
+    const cwd = sessionCwdOf(options.ctx, exec?.agent)
+    if (Array.isArray(forward.assets)) {
+      forward.assets = forward.assets.map(p => resolveSessionRelativePath(String(p ?? ''), cwd))
+    }
+    const attach = name === VIDEO_CREATE_TOOL ? use_chat_attachments !== false : use_chat_attachments === true
+    const prepare = attach && exec?.signal
+      ? prepareChatAttachments(options.ctx, exec.agent, core, exec.signal)
+      : undefined
+    const { value, text } = await core.invokeTool<VideoJobView>(name, forward, prepare)
+    if (wait !== true || !exec?.signal) return summarizeJobResult(value, text)
+    return waitForCompletionAndDownload(core, value, text, {
+      pollIntervalMs: defaultPollMs,
+      maxWaitMs: 20 * 60_000,
+      outputDir: resolveSessionTargetDir(output_dir as string | undefined, cwd),
+      autoDownload: true,
+      allowAutoResume: true,
+      signal: exec.signal,
+    })
+  }
+
   const videoCreate = defineTool({
     name: VIDEO_CREATE_TOOL,
     description: [
@@ -346,6 +367,10 @@ export function createQoderVideoTools(
         required: true,
         description: 'Structured video storyboard brief: core subject, shot-by-shot or time-coded camera moves, action beats, dialogue/sound cues, on-screen copy, and visual tone.',
       },
+      restart_from: {
+        type: 'string',
+        description: 'After checking a failed draft, explicitly start a separate session for the same input. Requires the original session ID and user confirmation.',
+      },
       title: {
         type: 'string',
         description: 'Optional concise video project title (up to 80 chars).',
@@ -357,7 +382,7 @@ export function createQoderVideoTools(
       },
       model: {
         type: 'string',
-        description: 'Cloud director orchestration LLM ID (default `ultimate`; also `auto`, `performance`, `efficient`).',
+        description: 'Optional director chat model ID. Omit to use the current account\'s available default. See /qoder-video models --refresh.',
       },
       resolution: {
         type: 'string',
@@ -428,41 +453,8 @@ export function createQoderVideoTools(
     isConcurrencySafe() {
       return true
     },
-    async execute(args, exec) {
-      const typed = args as Record<string, any>
-      const cwd = sessionCwdOf(options.ctx, exec?.agent)
-      const explicitAssets = Array.isArray(typed.assets)
-        ? typed.assets.map((p: unknown) => resolveSessionRelativePath(String(p ?? ''), cwd))
-        : []
-      const chatAssets = typed.use_chat_attachments !== false && exec?.signal
-        ? await stageChatAttachmentsFromSession(options.ctx, exec?.agent, core, exec.signal)
-        : []
-      const mergedAssets = [...chatAssets, ...explicitAssets]
-
-      const forwardArgs: Record<string, unknown> = { ...typed }
-      delete forwardArgs.wait
-      delete forwardArgs.output_dir
-      delete forwardArgs.use_chat_attachments
-      if (mergedAssets.length > 0) forwardArgs.assets = mergedAssets
-      if (
-        forwardArgs.resume_only === true &&
-        (typeof forwardArgs.instruction !== 'string' || !forwardArgs.instruction.trim())
-      ) {
-        forwardArgs.instruction = '请基于当前 /data/work 中已有工程与已生成镜头继续完成视频制作并交付成片。'
-      }
-
-      const { value, text } = await core.invokeTool<VideoJobView>('video_create', forwardArgs)
-      if (typed.wait === true && exec?.signal) {
-        return waitForCompletionAndDownload(core, value, text, {
-          pollIntervalMs: defaultPollMs,
-          maxWaitMs: 20 * 60_000,
-          outputDir: resolveSessionTargetDir(typed.output_dir as string | undefined, cwd),
-          autoDownload: true,
-          allowAutoResume: true,
-          signal: exec.signal,
-        })
-      }
-      return summarizeJobResult(value, text)
+    execute(args, exec) {
+      return submit(VIDEO_CREATE_TOOL, args, exec)
     },
   })
 
@@ -543,6 +535,14 @@ export function createQoderVideoTools(
         type: 'boolean',
         description: 'When true, resume a failed or cancelled session in place only if it is idle, reusing completed shots in `/data/work` (do not combine with `interrupt: true`).',
       },
+      retry_resume: {
+        type: 'boolean',
+        description: 'Use with resume_only only after the user checks the idle session and explicitly confirms retrying an unacknowledged resume with unchanged inputs.',
+      },
+      retry_with_changes: {
+        type: 'boolean',
+        description: 'Use with resume_only after retry-resume-changed and explicit user confirmation. Sends a new request with the chosen settings. Do not combine with retry_resume.',
+      },
       interrupt: {
         type: 'boolean',
         description: 'When true on a running job, immediately cancel the current long-running shot/step and pivot to the new direction (default false = non-disruptive live steer).',
@@ -594,41 +594,8 @@ export function createQoderVideoTools(
     isConcurrencySafe() {
       return false
     },
-    async execute(args, exec) {
-      const typed = args as Record<string, any>
-      const cwd = sessionCwdOf(options.ctx, exec?.agent)
-      const explicitAssets = Array.isArray(typed.assets)
-        ? typed.assets.map((p: unknown) => resolveSessionRelativePath(String(p ?? ''), cwd))
-        : []
-      const chatAssets = typed.use_chat_attachments === true && exec?.signal
-        ? await stageChatAttachmentsFromSession(options.ctx, exec?.agent, core, exec.signal)
-        : []
-      const mergedAssets = [...chatAssets, ...explicitAssets]
-
-      const forwardArgs: Record<string, unknown> = { ...typed }
-      delete forwardArgs.wait
-      delete forwardArgs.output_dir
-      delete forwardArgs.use_chat_attachments
-      if (mergedAssets.length > 0) forwardArgs.assets = mergedAssets
-      if (
-        forwardArgs.resume_only === true &&
-        (typeof forwardArgs.instruction !== 'string' || !forwardArgs.instruction.trim())
-      ) {
-        forwardArgs.instruction = '请基于当前 /data/work 中已有工程与已生成镜头继续完成视频制作并交付成片。'
-      }
-
-      const { value, text } = await core.invokeTool<VideoJobView>('video_revise', forwardArgs)
-      if (typed.wait === true && exec?.signal) {
-        return waitForCompletionAndDownload(core, value, text, {
-          pollIntervalMs: defaultPollMs,
-          maxWaitMs: 20 * 60_000,
-          outputDir: resolveSessionTargetDir(typed.output_dir as string | undefined, cwd),
-          autoDownload: true,
-          allowAutoResume: true,
-          signal: exec.signal,
-        })
-      }
-      return summarizeJobResult(value, text)
+    execute(args, exec) {
+      return submit(VIDEO_REVISE_TOOL, args, exec)
     },
   })
 

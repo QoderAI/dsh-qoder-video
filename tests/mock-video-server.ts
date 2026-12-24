@@ -8,7 +8,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 export interface MockSessionRecord {
   id: string
   title: string
-  status: 'running' | 'idle'
+  status: 'running' | 'idle' | 'terminated'
   agent_id: string
   environment_id: string
   metadata: Record<string, unknown>
@@ -21,7 +21,14 @@ export interface MockSessionRecord {
   archived: boolean
 }
 
+type MockReply = { status: number; body: unknown } | undefined
+
 export interface MockVideoGateway {
+  intercept?: ((method: string, path: string, request: {
+    query: URLSearchParams
+    headers: IncomingMessage['headers']
+    json: () => Record<string, any>
+  }) => MockReply | Promise<MockReply>) | undefined
   readonly baseURL: string
   readonly origin: string
   readonly token: string
@@ -51,7 +58,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload))
 }
 
-export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-token'): Promise<MockVideoGateway> {
+export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-token', otherTokens: string[] = []): Promise<MockVideoGateway> {
   let seq = 0
   const nextId = (prefix: string) => `${prefix}_${String(++seq).padStart(4, '0')}`
 
@@ -116,7 +123,7 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
 
     // Authenticated `/api/v1/cloud/*` routes
     const auth = req.headers.authorization
-    if (auth !== `Bearer ${expectedToken}`) {
+    if (auth !== `Bearer ${expectedToken}` && !otherTokens.some(token => auth === `Bearer ${token}`)) {
       sendJson(res, 401, { error: { type: 'authentication_error', message: 'Invalid bearer token' } })
       return
     }
@@ -130,6 +137,8 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
       return
     }
     const sub = pathname.slice(cloudPrefix.length)
+    const reply = await gateway.intercept?.(req.method ?? '', sub, { query: url.searchParams, headers: req.headers, json: parseJson })
+    if (reply) return sendJson(res, reply.status, reply.body)
 
     if (req.method === 'GET' && sub === '/models') {
       sendJson(res, 200, {
@@ -286,6 +295,7 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
           id: rec.id,
           title: rec.title,
           status: rec.status,
+          agent: rec.agentPatch,
           resources: rec.resources,
           usage: rec.usage,
         })
@@ -420,7 +430,7 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
   if (!addr || typeof addr !== 'object') throw new Error('Failed to bind mock video gateway')
   origin = `http://127.0.0.1:${addr.port}`
 
-  return {
+  const gateway: MockVideoGateway = {
     origin,
     baseURL: `${origin}/api/v1/cloud`,
     token: expectedToken,
@@ -553,4 +563,5 @@ export async function startMockVideoGateway(expectedToken = 'pt-test-dsh-video-t
       server.close(() => resolveClose())
     }),
   }
+  return gateway
 }

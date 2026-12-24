@@ -50,17 +50,17 @@
    npm pack
    ```
 
-   生成 `qoder-ai-dsh-qoder-video-0.1.1.tgz`（零外部运行时 npm 依赖，离线或内网环境均可直接安装）。建议将其放到固定目录（如 `~/dsh-plugins/`）：
+   生成 `qoder-ai-dsh-qoder-video-0.1.2.tgz`（零外部运行时 npm 依赖，离线或内网环境均可直接安装）。建议将其放到固定目录（如 `~/dsh-plugins/`）：
 
    ```bash
    mkdir -p ~/dsh-plugins
-   cp qoder-ai-dsh-qoder-video-0.1.1.tgz ~/dsh-plugins/
+   cp qoder-ai-dsh-qoder-video-0.1.2.tgz ~/dsh-plugins/
    ```
 
 2. **安装到 `dsh` 的 `web` profile**（路径需为绝对路径，若已发版至 npm 也可直接 `dsh plugin --profile web add @qoder-ai/dsh-qoder-video`）：
 
    ```bash
-   dsh plugin --profile web add ~/dsh-plugins/qoder-ai-dsh-qoder-video-0.1.1.tgz
+   dsh plugin --profile web add ~/dsh-plugins/qoder-ai-dsh-qoder-video-0.1.2.tgz
    ```
 
    macOS / Windows 客户端用户也可在侧边栏「插件」→「安装插件」中填入该 `.tgz` 的绝对路径。
@@ -90,7 +90,7 @@
        # vpcEndpoint: https://<tenant>.vpc.qoder.com.cn
        # vpcOpenapiEndpoint: https://<tenant>-openapi.vpc.qoder.com.cn
        videoModel: video_happywan_prime    # video_happywan_prime | video_happywan | video_wan | video_wan_prime | auto
-       model: ultimate                     # 默认云端导演编排模型
+       # model: <director-id>              # 可选，仅在当前账号启用该模型时优先使用
        resolution: 720P                    # 720P | 1080P | 480P
        # outputDir: /Users/you/Movies/Qoder Video
    ```
@@ -106,9 +106,22 @@
 ### 1. 独立一级应用 `视频`（Video Studio 工作台）
 
 1. 打开 `dsh web` 或桌面客户端，点击左侧主导航栏的 **「视频」**（英文界面为 **`Video`**）进入独立工作台。
-2. 在底部输入栏前置选择器中按需选择 **`VideoGen` 模型**（默认 `⚡HappyWan-Prime`）、**导演模型**（默认 `Ultimate`）、**分辨率**（`720P` / `1080P` / `480P`）、**画幅与帧率**（`16:9` / `9:16` / `1:1` · `24` / `30` / `60fps`）及 **Skills**（可勾选内置 `video-shotcraft` 或上传本地 `.zip` / `SKILL.md`）。
+2. 在底部输入栏前置选择器中按需选择 **`VideoGen` 模型**（默认 `⚡HappyWan-Prime`）、**导演模型**（默认跟随当前账号的可用目录）、**分辨率**（`720P` / `1080P` / `480P`）、**画幅与帧率**（`16:9` / `9:16` / `1:1` · `24` / `30` / `60fps`）及 **Skills**（可勾选内置 `video-shotcraft` 或上传本地 `.zip` / `SKILL.md`）。
 3. 点击 `📎 素材`、拖拽文件或直接 `⌘V` 粘贴截图/参考视频/音频（单次最多挂载 **24 个本地文件**、单文件最大 **500 MiB**），输入创意简报并发送。
 4. 右侧检视屏可随时在 **「导演实况」**、**「成片预览」**（HTTP 206 流媒体即点即播，`F` 键全屏）与 **「逐帧精修」**（四轨时间线编辑并重渲染）之间切换。
+
+发送前会重新查询当前账号可用的导演对话模型。新建任务未指定模型时，依次检查插件配置、`QODER_VIDEO_MODEL`、云端默认项和可用列表首项。修改、继续生成或重渲染时，除非手动切换导演，否则优先沿用云端会话的模型。
+
+模型停用或下架时，工作台会保留草稿和附件。切换导演对话模型不会改变视频生成模型。如果云端已创建会话但拒绝了模型配置，可在原账号和工作区切换模型后重新发送相同简报和附件。工作台会核对首条消息和已挂载的文件，复用未发送的会话。提交期间切换账号、网关或工作区会中止后续请求。
+
+如果发送结果或附件状态无法确认，请先查看原任务，避免重复生成。确认需要另建会话时，可在工作台选择「确认另建会话并发送」，或在原创建命令加上 `--restart-from <session_id>`，DSH 工具对应参数为 `restart_from`。原云端会话不会被取消。
+
+如果「继续生成」未收到回执，请先核对原任务是否已经生成，避免重复执行。任务空闲且查不到原消息时，再次点击「继续生成」会提供确认选项。
+
+- 设置未变时，确认后重试原请求。命令行可用 `/qoder-video resume <session_id> --retry-resume`，DSH 工具使用 `resume_only: true` 和 `retry_resume: true`。
+- 若需切换导演、视频模型或技能，先选好新设置，再点击「继续生成」。出现提示后，选择「确认按新设置继续生成」会发送新请求。命令行先运行 `/qoder-video resume <session_id> --model <id>`，核对提示后再加 `--retry-with-changes`。DSH 工具在收到 `retry-resume-changed` 后，保留原指令、附件和刚选定的设置，使用 `resume_only: true` 和 `retry_with_changes: true`。
+
+模型列表为空或加载失败时，可刷新或检查账号配置。遇到限流请稍后重试。若提示需要确认使用通用 Credits，请先在 Qoder 中确认付费，再重新提交。
 
 ### 2. 普通会话工具集与 HappyWan 黄金提示词公式
 
@@ -140,13 +153,13 @@
 | 命令 | 作用 |
 |---|---|
 | `/qoder-video` | 查看当前连接状态、区域网关、默认模型/分辨率与最近 5 条视频任务 |
-| `/qoder-video create [--res 720P\|1080P\|480P] [--ratio 16:9\|9:16\|1:1] [--vmodel <id>] [--asset <path>] [--shotcraft] <简报>` | 直接从命令行或输入框发起云端视频生成任务 |
+| `/qoder-video create [--res 720P\|1080P\|480P] [--ratio 16:9\|9:16\|1:1] [--vmodel <id>] [--model <id>] [--restart-from <session_id>] [--asset <path>] [--shotcraft] <简报>` | 直接从命令行或输入框发起云端视频生成任务 |
 | `/qoder-video status <session_id>` | 查看指定任务的四阶段进度、Credits 消耗与已交付文件 |
 | `/qoder-video list [limit]` | 列出当前区域空间下的历史视频任务 |
-| `/qoder-video revise <session_id> [--interrupt] <修改意见>` | 对运行中任务实时插话（加 `--interrupt` 立即打断转向），或对已完成成片发起增量改片 |
+| `/qoder-video revise <session_id> [--model <id>] [--interrupt\|--resume] [修改意见]` | 对运行中任务实时插话（加 `--interrupt` 立即打断转向），或对已完成成片发起增量改片 |
 | `/qoder-video download <session_id> [dir]` | 下载成片 MP4、封面图与源码归档到本地 |
 | `/qoder-video cancel <session_id> [--archive]` | 终止运行中的任务（加 `--archive` 同步归档移除） |
-| `/qoder-video models` / `/qoder-video skills` | 列出当前可用的 `VideoGen` 模型、导演编排模型与 Skills（含 `builtin:video-shotcraft`） |
+| `/qoder-video models [--refresh]` / `/qoder-video skills` | 列出当前可用的 `VideoGen` 模型、导演编排模型与 Skills（含 `builtin:video-shotcraft`） |
 | `/qoder-video auth [verify\|clear\|<token> [baseURL]]` | 查看、在线校验、保存或清除 Qoder Cloud 凭据 |
 
 ---
