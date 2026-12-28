@@ -109,7 +109,7 @@ function parseCreateTokens(tokens: readonly string[]): Record<string, unknown> {
 export function qoderVideoCommand(core: VideoCoreInstance): CommandDefinition {
   return {
     name: COMMAND_NAME,
-    description: 'Create, monitor, steer, revise, and download Qoder Cloud dynamic videos (HappyWan-Prime / Wan 3.0 + ShotCraft + HyperFrames)',
+    description: 'Create, monitor, steer, revise, and download Qoder Cloud dynamic videos (HappyWan-Prime / Seedance 2.5 & 2.0 / Wan 3.0 + ShotCraft + HyperFrames)',
     input: { hint: '[status|create|list|revise|download|cancel|models|skills|auth|help]' },
     handler: async ({ rawInput }): Promise<CommandResult> => {
       const tokens = splitCommandArgs(rawInput.trim())

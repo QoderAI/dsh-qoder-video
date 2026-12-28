@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 468" width="100%" height="100%" role="img" aria-labelledby="hero-title hero-desc" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+  <title id="hero-title">本机零 FFmpeg 轻量交互 × 云端多镜头并行导演沙箱</title>
+  <desc id="hero-desc">上方 Qoder Cloud Agents 云端导演沙箱提供 9 档视频生成模型、4 镜并行滑窗与 HyperFrames/FFmpeg 后期压制；下方 DeepSeek Harness 宿主机通过 React 19 Video Studio、13 个主会话工具、video Skill 与 /qoder-video 命令实现零本地依赖创作与 HTTP 206 边下边播。</desc>
+
+  <defs>
+    <marker id="hero-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#D98A4E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="hero-arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#3B71CA" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+
+    <g id="hero-icon-film" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="-15" y="-11" width="30" height="22" rx="3"/>
+      <line x1="-9" y1="-11" x2="-9" y2="11"/>
+      <line x1="9" y1="-11" x2="9" y2="11"/>
+      <polygon points="-3,-4 -3,4 4,0"/>
+    </g>
+
+    <g id="hero-icon-tree">
+      <rect x="-8" y="-14" width="16" height="7" rx="1.5" stroke-width="1.5" fill="none"/>
+      <line x1="0" y1="-7" x2="0" y2="-1" stroke-width="1.5"/>
+      <line x1="-12" y1="-1" x2="12" y2="-1" stroke-width="1.5"/>
+      <line x1="-12" y1="-1" x2="-12" y2="4" stroke-width="1.5"/>
+      <line x1="0" y1="-1" x2="0" y2="4" stroke-width="1.5"/>
+      <line x1="12" y1="-1" x2="12" y2="4" stroke-width="1.5"/>
+      <rect x="-16" y="4" width="8" height="7" rx="1.2" stroke-width="1.5" fill="none"/>
+      <rect x="-4" y="4" width="8" height="7" rx="1.2" stroke-width="1.5" fill="none"/>
+      <rect x="8" y="4" width="8" height="7" rx="1.2" stroke-width="1.5" fill="none"/>
+    </g>
+
+    <g id="hero-icon-server" stroke-width="1.4" fill="none" stroke-linejoin="round">
+      <polygon points="-18,-6 -10,-14 18,-14 10,-6"/>
+      <rect x="-18" y="-6" width="28" height="10"/>
+      <polyline points="10,-6 18,-14 18,-4 10,4"/>
+      <line x1="-13" y1="-1" x2="-4" y2="-1"/>
+      <rect x="-18" y="4" width="28" height="10"/>
+      <polyline points="10,4" />
+      <polyline points="10,4 18,-4 18,6 10,14"/>
+      <line x1="-13" y1="9" x2="-4" y2="9"/>
+    </g>
+
+    <clipPath id="hero-clip-1"><rect x="44" y="64" width="328" height="96" rx="8"/></clipPath>
+    <clipPath id="hero-clip-2"><rect x="396" y="64" width="328" height="96" rx="8"/></clipPath>
+  </defs>
+
+  <!-- Pure White Canvas -->
+  <rect width="1120" height="468" fill="#FFFFFF"/>
+
+  <!-- ==================== TOP ZONE: CLOUD DIRECTOR SANDBOX ==================== -->
+  <rect x="20" y="20" width="1080" height="160" rx="14" fill="none" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="5,5"/>
+  <text x="44" y="48" font-size="16" font-weight="600" fill="#1F2937">云端导演沙箱 · Qoder Cloud Agents × qoder-video-hyperframes</text>
+  <text x="1076" y="48" font-size="13.5" fill="#6B7280" text-anchor="end">本机合盖或刷新不中断云端渲染 · 全程免装本地 FFmpeg / GPU 驱动</text>
+
+  <!-- Cloud Card 1 -->
+  <g clip-path="url(#hero-clip-1)">
+    <rect x="44" y="64" width="328" height="96" rx="8" fill="#FDF6EE"/>
+    <rect x="44" y="64" width="328" height="3.5" fill="#D98A4E"/>
+  </g>
+  <use href="#hero-icon-tree" x="80" y="112" stroke="#D98A4E"/>
+  <text x="110" y="102" font-size="15.5" font-weight="600" fill="#1F2937">多模型分镜规划与 4 镜并行滑窗</text>
+  <text x="110" y="125" font-size="12.8" fill="#6B7280">HappyWan-Prime · Seedance 2.5 / 2.0 · Wan 3.0</text>
+  <text x="110" y="144" font-size="12.8" fill="#6B7280">最多 70 路多模态参考 · 首尾帧锚定防漂移</text>
+
+  <!-- Cloud Card 2 -->
+  <g clip-path="url(#hero-clip-2)">
+    <rect x="396" y="64" width="328" height="96" rx="8" fill="#FDF6EE"/>
+    <rect x="396" y="64" width="328" height="3.5" fill="#D98A4E"/>
+  </g>
+  <use href="#hero-icon-film" x="432" y="112" stroke="#D98A4E"/>
+  <text x="462" y="102" font-size="15.5" font-weight="600" fill="#1F2937">ShotCraft × HyperFrames 后期压制</text>
+  <text x="462" y="125" font-size="12.8" fill="#6B7280">Remotion 2.5D 镜头配方 · 原片锁拍换主体</text>
+  <text x="462" y="144" font-size="12.8" fill="#6B7280">FFmpeg 音画卡点混音 · 原片 BGM 无损复用</text>
+
+  <!-- Cloud Card 3 -->
+  <rect x="748" y="64" width="328" height="96" rx="8" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.4"/>
+  <use href="#hero-icon-server" x="786" y="112" stroke="#0D9488"/>
+  <text x="816" y="102" font-size="15.5" font-weight="600" fill="#1F2937">全量产物交付与断点自愈</text>
+  <text x="816" y="125" font-size="12.8" fill="#0F766E">DeliverArtifacts 成片 / 分镜 / 封面 / 工程包</text>
+  <text x="816" y="144" font-size="12.8" fill="#6B7280">:50057 流中断自动续跑 · Credits 实时计量</text>
+
+  <!-- ==================== MIDDLE STREAMING & ASSET BRIDGE ==================== -->
+  <line x1="280" y1="188" x2="280" y2="228" stroke="#D98A4E" stroke-width="1.6" marker-end="url(#hero-arr-amber)"/>
+  <text x="294" y="213" font-size="13.5" font-weight="500" fill="#1F2937">① HTTP 206 Range 边下边播（oss-accelerate 加速 + 401/403 自动续签）</text>
+
+  <line x1="760" y1="230" x2="760" y2="190" stroke="#3B71CA" stroke-width="1.6" marker-end="url(#hero-arr-blue)"/>
+  <text x="774" y="213" font-size="13.5" font-weight="500" fill="#1F2937">② 500 MiB 流式素材直传 · SHA-256 秒传缓存 · 实时 Steer</text>
+
+  <!-- ==================== BOTTOM ZONE: LOCAL DSH HOST ==================== -->
+  <rect x="20" y="238" width="1080" height="210" rx="14" fill="none" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="5,5"/>
+
+  <rect x="44" y="256" width="1032" height="174" rx="10" fill="#FFFFFF" stroke="#3B71CA" stroke-width="1.5"/>
+  <text x="66" y="283" font-size="16" font-weight="600" fill="#1F2937">本机轻量创作宿主 · DeepSeek Harness × @qoder-ai/dsh-qoder-video</text>
+  <text x="1054" y="283" font-size="13.5" fill="#6B7280" text-anchor="end">零运行时第三方 npm 依赖 · 不篡改 DSH 原生预设与模型路由</text>
+
+  <!-- Security & Governance Strip -->
+  <rect x="64" y="296" width="992" height="28" rx="4" fill="#F2F7FD"/>
+  <text x="560" y="315" font-size="13.2" font-weight="500" fill="#1F2937" text-anchor="middle">同源安全围栏：/api/qoder-video/* 宿主机鉴权 · AsyncLocalStorage 并发账号隔离 · 专有云（CN VPC）Fail-Closed 隔离</text>
+
+  <!-- 4 Entrypoint Columns -->
+  <use href="#hero-icon-film" x="176" y="352" stroke="#3B71CA"/>
+  <text x="176" y="384" font-size="15" font-weight="600" fill="#1F2937" text-anchor="middle">React 19 Video Studio</text>
+  <text x="176" y="405" font-size="12.8" fill="#6B7280" text-anchor="middle">灵感样片库 · 规格冲突防呆确认</text>
+
+  <use href="#hero-icon-tree" x="432" y="354" stroke="#3B71CA"/>
+  <text x="432" y="384" font-size="15" font-weight="600" fill="#1F2937" text-anchor="middle">6 个主会话 video_* 工具</text>
+  <text x="432" y="405" font-size="12.8" fill="#6B7280" text-anchor="middle">本地编码会话直接产出产品宣传片</text>
+
+  <use href="#hero-icon-server" x="688" y="352" stroke="#0D9488"/>
+  <text x="688" y="384" font-size="15" font-weight="600" fill="#1F2937" text-anchor="middle">四轨帧级精修工作台</text>
+  <text x="688" y="405" font-size="12.8" fill="#6B7280" text-anchor="middle">镜头 / 字幕 / 配乐 / 音效差量重渲</text>
+
+  <use href="#hero-icon-tree" x="944" y="354" stroke="#D98A4E"/>
+  <text x="944" y="384" font-size="15" font-weight="600" fill="#1F2937" text-anchor="middle">video Skill + /qoder-video</text>
+  <text x="944" y="405" font-size="12.8" fill="#6B7280" text-anchor="middle">专业运镜提示词公式 · CLI 批处理</text>
+</svg>

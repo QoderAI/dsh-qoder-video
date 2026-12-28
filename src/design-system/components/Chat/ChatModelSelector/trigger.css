@@ -1,0 +1,12 @@
+/* 自适应入口读取宿主查询容器；不随浏览器窗口大小误判侧栏或窄卡片。 */
+.qoder-chat-model-selector-trigger[data-display="icon"] > .qoder-chat-model-selector-label,
+.qoder-chat-model-selector-trigger[data-display="icon"] > .qoder-chat-model-selector-arrow {
+  display: none;
+}
+
+@container (max-width: 280px) {
+  .qoder-chat-model-selector-trigger[data-display="auto"] > .qoder-chat-model-selector-label,
+  .qoder-chat-model-selector-trigger[data-display="auto"] > .qoder-chat-model-selector-arrow {
+    display: none;
+  }
+}

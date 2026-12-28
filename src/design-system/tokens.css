@@ -1,0 +1,1272 @@
+/* QoderSpace 设计系统标准 Token 来源 */
+
+/* 可交互对象默认使用 pointer；文本、拖拽、缩放等特殊控件由组件显式覆盖。 */
+:where(
+  a[href],
+  button:not(:disabled),
+  summary,
+  label[for],
+  select:not(:disabled),
+  input[type="button"]:not(:disabled),
+  input[type="submit"]:not(:disabled),
+  input[type="reset"]:not(:disabled),
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]):not([data-disabled]),
+  [role="checkbox"]:not([aria-disabled="true"]):not([data-disabled]),
+  [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled]),
+  [role="menuitemcheckbox"]:not([aria-disabled="true"]):not([data-disabled]),
+  [role="menuitemradio"]:not([aria-disabled="true"]):not([data-disabled]),
+  [role="option"]:not([aria-disabled="true"]):not([data-disabled]),
+  [role="radio"]:not([aria-disabled="true"]):not([data-disabled]),
+  [role="switch"]:not([aria-disabled="true"]):not([data-disabled]),
+  [role="tab"]:not([aria-disabled="true"]):not([data-disabled])
+) {
+  cursor: pointer;
+}
+
+/*
+ * 按钮和折叠触发器是原子操作，快速连续点击不应触发文字划选。
+ * 输入控件与展开后的正文不在此范围内，仍保留原生文字选择能力。
+ */
+:where(
+  button,
+  summary,
+  [role="button"],
+  [role="treeitem"][aria-expanded]
+) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 主题模式选择器需要同时展示两种主题，因此这些预览色不跟随当前 data-theme。 */
+:root {
+  /* 人类头像的中性底色必须不透明，避免成员堆叠时透出相邻头像。 */
+  --color-avatar-bg-neutral: var(--color-fill-secondary);
+
+  /* 图表分类色独立于成功、错误等业务状态；所有主题共享可辨识系列顺序。 */
+  --color-chart-1: #477A61;
+  --color-chart-2: #427DB5;
+  --color-chart-3: #9870B4;
+  --color-chart-4: #BA7B37;
+  --color-chart-5: #B7647B;
+
+  /* 图源显式填色需要稳定的明暗前景候选，不能随当前应用主题反转。 */
+  --color-diagram-fg-on-light: #141414;
+  --color-diagram-fg-on-dark: #FDFDFD;
+
+  /* DesktopPet 活动气泡是宠物资产的一部分，亮暗主题下保持固定深色气泡与浅色文字。 */
+  --desktop-pet-activity-bg: #141414;
+  --desktop-pet-activity-fg: #FDFDFD;
+
+  /* UserCard 是品牌化业务组件，默认配色保持与设计稿一致，并允许由组件 Props 覆盖。 */
+  --color-user-card-background-base: #FFFFFF;
+  --color-user-card-background-soft: #EDF5F1;
+  --color-user-card-background-medium: #A8C9B9;
+  --color-user-card-background-strong: #316E50;
+  --color-user-card-background-deep: #1C4432;
+  --color-user-card-badge-surface: #E2EEE8;
+  --color-user-card-badge-ink: #316E50;
+  --color-user-card-signature: #358E62;
+  --color-user-card-text: #141414;
+  --color-user-card-text-secondary: #838280;
+  --color-user-card-standard-role: #636261;
+  --color-user-card-standard-metadata: #BCBBBA;
+  --color-user-card-silver-background: #FFFFFF;
+  --color-user-card-silver-badge-ink: #838280;
+  --color-user-card-holographic-red: #FF7892;
+  --color-user-card-holographic-gold: #FFE06B;
+  --color-user-card-holographic-lime: #B9F878;
+  --color-user-card-holographic-aqua: #79EFD9;
+  --color-user-card-holographic-blue: #86A5FF;
+  --color-user-card-holographic-violet: #D98BFF;
+  --color-user-card-holographic-glare: #FFFFFF;
+  --color-user-card-holographic-mint: #DDF8EA;
+  --color-user-card-holographic-seafoam: #82E7BC;
+  --color-user-card-holographic-emerald: #2CB879;
+  --color-theme-preview-light-bg: #F2F4F2;
+  --color-theme-preview-light-surface: #FBFCFB;
+  --color-theme-preview-light-line: #C9CFCA;
+  --color-theme-preview-light-border: #D5DBD8;
+  --color-theme-preview-light-accent: #4B765C;
+  --color-theme-preview-dark-bg: #191B1A;
+  --color-theme-preview-dark-surface: #252825;
+  --color-theme-preview-dark-line: #949D96;
+  --color-theme-preview-dark-border: #363C37;
+  --color-theme-preview-dark-accent: #4D9C61;
+  --color-theme-preview-mint-light-bg: #F1F8F5;
+  --color-theme-preview-mint-light-surface: #FBFDFC;
+  --color-theme-preview-mint-light-line: #AFCBC1;
+  --color-theme-preview-mint-light-border: #D1E4DD;
+  --color-theme-preview-mint-light-accent: #4FA98F;
+  --color-theme-preview-mint-dark-bg: #0B110E;
+  --color-theme-preview-mint-dark-surface: #1A2420;
+  --color-theme-preview-mint-dark-line: #52645C;
+  --color-theme-preview-mint-dark-border: #314039;
+  --color-theme-preview-mint-dark-accent: #62C9A8;
+  --color-theme-preview-bee-light-bg-start: #F3EFC7;
+  --color-theme-preview-bee-light-bg-end: #DDE7EF;
+  --color-theme-preview-bee-light-surface: #F7F8F3;
+  --color-theme-preview-bee-light-line: #B7BAB4;
+  --color-theme-preview-bee-light-border: #E7E8DF;
+  --color-theme-preview-bee-light-accent: #C4B267;
+  --color-theme-preview-bee-dark-bg-start: #292713;
+  --color-theme-preview-bee-dark-bg-end: #17232C;
+  --color-theme-preview-bee-dark-surface: #1F211C;
+  --color-theme-preview-bee-dark-line: #6F6D5D;
+  --color-theme-preview-bee-dark-border: #3E4038;
+  --color-theme-preview-bee-dark-accent: #E0C65C;
+  --color-theme-preview-parchment-light-bg: #FDFCFA;
+  --color-theme-preview-parchment-light-surface: #FAF9F6;
+  --color-theme-preview-parchment-light-line: #D4CFC6;
+  --color-theme-preview-parchment-light-border: #E5E1D9;
+  --color-theme-preview-parchment-light-accent: #C96442;
+  --color-theme-preview-parchment-dark-bg: #151310;
+  --color-theme-preview-parchment-dark-surface: #26221D;
+  --color-theme-preview-parchment-dark-line: #6E645B;
+  --color-theme-preview-parchment-dark-border: #413A33;
+  --color-theme-preview-parchment-dark-accent: #E08A68;
+  --loop-chrome-window-bg: var(--color-bg-layout);
+  --loop-chrome-shell-bg: var(--color-fill-secondary);
+  --loop-chrome-content-bg: var(--color-bg-container);
+  --loop-chrome-content-blur: 0px;
+  --loop-chrome-blur: 0px;
+  --loop-floating-layer-bg: var(--color-bg-container);
+  --loop-floating-layer-backdrop-filter: none;
+  --loop-dialog-overlay-backdrop-filter: blur(16px);
+  --loop-glass-surface-bg: var(--color-bg-container);
+  --loop-glass-surface-backdrop-filter: none;
+  --loop-glass-subtle-surface-bg: var(--color-bg-container);
+  --loop-glass-subtle-surface-backdrop-filter: none;
+  --loop-glass-control-backdrop-filter: none;
+  --loop-noise-background: none;
+  --loop-noise-opacity: 0;
+  --loop-noise-size: 50px;
+  --loop-sidebar-hover-bg: var(--color-fill-secondary);
+  --loop-sidebar-active-bg: var(--color-fill-secondary);
+  --loop-sidebar-switcher-active-bg: var(--color-bg-container);
+  --color-switch-track-off: var(--color-fill-secondary);
+  --color-switch-track-off-border: var(--color-switch-track-off);
+  --color-button-raised-bg: var(--color-bg-base);
+  --color-button-raised-bg-hover: var(--color-fill-quaternary);
+  --shadow-forge-card: --theme(--shadow-surface-floating inline);
+  --shadow-forge-card-hover: --theme(--shadow-natural-sm inline);
+  --shadow-button-raised:
+    0 1px 3px var(--color-shadow-xs),
+    inset 0 0 0 1px var(--color-shadow-sm),
+    inset 0 -1px 0 var(--color-shadow-lg),
+    inset 0 1px 0 var(--color-highlight-xs);
+  --shadow-button-raised-focus:
+    inset 0 0 0 1px var(--color-primary-border),
+    var(--shadow-button-raised);
+  --shadow-input-focus:
+    0 0 0 1px var(--color-border-secondary),
+    0 0 0 3px var(--color-border-quaternary);
+}
+
+/* 小型非模态浮层在支持背景滤镜的平台使用毛玻璃；Windows 回退为实色容器面。 */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root:not([data-platform="win32"]) {
+    --loop-glass-surface-bg:
+      linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--color-bg-base) 64%, transparent) 0%,
+        color-mix(in srgb, var(--color-bg-elevated) 42%, transparent) 100%
+      );
+    --loop-glass-surface-backdrop-filter: blur(40px) saturate(150%);
+    --loop-glass-subtle-surface-bg:
+      linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--color-bg-base) 84%, transparent) 0%,
+        color-mix(in srgb, var(--color-bg-elevated) 78%, transparent) 100%
+      );
+    --loop-glass-subtle-surface-backdrop-filter: blur(20px) saturate(110%);
+    --loop-glass-control-backdrop-filter: blur(2px);
+    --loop-floating-layer-bg: var(--loop-glass-surface-bg);
+    --loop-floating-layer-backdrop-filter: var(--loop-glass-surface-backdrop-filter);
+  }
+}
+
+/* Terminal 使用独立语义 Token，避免 xterm 调色板散落在产品组件中。 */
+:root[data-theme="light"],
+:root[data-theme="forest-light"],
+:root[data-theme="bee-light"],
+:root[data-theme="mint-light"],
+:root[data-theme="light-parchment"],
+:root:not([data-theme]) {
+  --terminal-background: #FFFFFF;
+  --terminal-foreground: #182019;
+  --terminal-cursor: #3F5D4C;
+  --terminal-selection: #D5DBD8;
+  --terminal-ansi-black: #24262B;
+  --terminal-ansi-red: #C9363E;
+  --terminal-ansi-green: #2E7D4F;
+  --terminal-ansi-yellow: #8A5A00;
+  --terminal-ansi-blue: #0969A8;
+  --terminal-ansi-magenta: #8E4E8B;
+  --terminal-ansi-cyan: #0B7F78;
+  --terminal-ansi-white: #F8FAF8;
+  --terminal-ansi-bright-black: #727A74;
+  --terminal-ansi-bright-red: #E04B53;
+  --terminal-ansi-bright-green: #3F9A64;
+  --terminal-ansi-bright-yellow: #B77A0A;
+  --terminal-ansi-bright-blue: #2B83C1;
+  --terminal-ansi-bright-magenta: #AA69A7;
+  --terminal-ansi-bright-cyan: #249D94;
+  --terminal-ansi-bright-white: #FFFFFF;
+}
+
+:root[data-theme="forest-dark"],
+:root[data-theme="bee-dark"],
+:root[data-theme="mint-dark"],
+:root[data-theme="parchment-dark"] {
+  --terminal-background: #0F1110;
+  --terminal-foreground: #F4F5F3;
+  --terminal-cursor: #8EE5A1;
+  --terminal-selection: #335942;
+  --terminal-ansi-black: #101311;
+  --terminal-ansi-red: #FF6B70;
+  --terminal-ansi-green: #73CD94;
+  --terminal-ansi-yellow: #FFD666;
+  --terminal-ansi-blue: #75BEFF;
+  --terminal-ansi-magenta: #D59BD1;
+  --terminal-ansi-cyan: #79E0D4;
+  --terminal-ansi-white: #F4F5F3;
+  --terminal-ansi-bright-black: #8B918D;
+  --terminal-ansi-bright-red: #FF8A8E;
+  --terminal-ansi-bright-green: #9BE6B3;
+  --terminal-ansi-bright-yellow: #FFE58F;
+  --terminal-ansi-bright-blue: #A3D3FF;
+  --terminal-ansi-bright-magenta: #E6B9E2;
+  --terminal-ansi-bright-cyan: #A2EDE5;
+  --terminal-ansi-bright-white: #FFFFFF;
+}
+
+/* Terminal 可在应用主题之外单独切换亮暗色，因此在组件根节点局部覆盖同一组语义 Token。 */
+[data-terminal-theme] {
+  --empty-state-foreground: var(--terminal-foreground);
+  --empty-state-muted-foreground: color-mix(in srgb, var(--terminal-foreground) 70%, var(--terminal-background));
+  --empty-state-accent: var(--terminal-cursor);
+  --empty-state-surface: var(--terminal-chrome-fill);
+  --empty-state-border: var(--terminal-selection);
+}
+
+[data-terminal-theme="light"] {
+  --terminal-background: #FFFFFF;
+  --terminal-chrome-fill: #F5F7F5;
+  --terminal-foreground: #182019;
+  --terminal-cursor: #3F5D4C;
+  --terminal-selection: #D5DBD8;
+  --terminal-ansi-black: #24262B;
+  --terminal-ansi-red: #C9363E;
+  --terminal-ansi-green: #2E7D4F;
+  --terminal-ansi-yellow: #8A5A00;
+  --terminal-ansi-blue: #0969A8;
+  --terminal-ansi-magenta: #8E4E8B;
+  --terminal-ansi-cyan: #0B7F78;
+  --terminal-ansi-white: #F8FAF8;
+  --terminal-ansi-bright-black: #727A74;
+  --terminal-ansi-bright-red: #E04B53;
+  --terminal-ansi-bright-green: #3F9A64;
+  --terminal-ansi-bright-yellow: #B77A0A;
+  --terminal-ansi-bright-blue: #2B83C1;
+  --terminal-ansi-bright-magenta: #AA69A7;
+  --terminal-ansi-bright-cyan: #249D94;
+  --terminal-ansi-bright-white: #FFFFFF;
+}
+
+[data-terminal-theme="dark"] {
+  --terminal-background: #0F1110;
+  --terminal-chrome-fill: #202220;
+  --terminal-foreground: #F4F5F3;
+  --terminal-cursor: #8EE5A1;
+  --terminal-selection: #335942;
+  --terminal-ansi-black: #101311;
+  --terminal-ansi-red: #FF6B70;
+  --terminal-ansi-green: #73CD94;
+  --terminal-ansi-yellow: #FFD666;
+  --terminal-ansi-blue: #75BEFF;
+  --terminal-ansi-magenta: #D59BD1;
+  --terminal-ansi-cyan: #79E0D4;
+  --terminal-ansi-white: #F4F5F3;
+  --terminal-ansi-bright-black: #8B918D;
+  --terminal-ansi-bright-red: #FF8A8E;
+  --terminal-ansi-bright-green: #9BE6B3;
+  --terminal-ansi-bright-yellow: #FFE58F;
+  --terminal-ansi-bright-blue: #A3D3FF;
+  --terminal-ansi-bright-magenta: #E6B9E2;
+  --terminal-ansi-bright-cyan: #A2EDE5;
+  --terminal-ansi-bright-white: #FFFFFF;
+}
+
+/* 文件树的 Material 图标沿用 Cursor 编辑器语法色板，组件只消费这里的语义 Token。 */
+:root[data-theme="light"],
+:root[data-theme="forest-light"],
+:root[data-theme="bee-light"],
+:root[data-theme="mint-light"],
+:root[data-theme="light-parchment"],
+:root:not([data-theme]) {
+  --file-icon-typescript: #005293;
+  --file-icon-javascript: #CD4500;
+  --file-icon-config: #654DC0;
+  --file-icon-markdown: #005293;
+  --file-icon-markup: #007041;
+  --file-icon-stylesheet: #654DC0;
+  --file-icon-language: #005293;
+  --file-icon-image: #92156A;
+  --file-icon-media: #7565CC;
+  --file-icon-archive: #A30034;
+  --file-icon-shell: #007041;
+  --file-icon-default: #14141499;
+}
+
+:root[data-theme="forest-dark"],
+:root[data-theme="bee-dark"],
+:root[data-theme="mint-dark"],
+:root[data-theme="parchment-dark"] {
+  --file-icon-typescript: #82D2CE;
+  --file-icon-javascript: #EFB080;
+  --file-icon-config: #AAA0FA;
+  --file-icon-markdown: #88C0D0;
+  --file-icon-markup: #87C3FF;
+  --file-icon-stylesheet: #AAA0FA;
+  --file-icon-language: #87C3FF;
+  --file-icon-image: #E394DC;
+  --file-icon-media: #E394DC;
+  --file-icon-archive: #EFB080;
+  --file-icon-shell: #82D2CE;
+  --file-icon-default: #F0F0F099;
+}
+
+/* forest-light 与 light 共用森林亮色 token。 */
+:root[data-theme="light"],
+:root[data-theme="forest-light"],
+:root[data-theme="bee-light"],
+:root[data-theme="mint-light"],
+:root[data-theme="light-parchment"],
+:root:not([data-theme]) {
+  --color-primary-bg: #F2F4F2;
+  --color-primary-bg-hover: #E8ECEA;
+  --color-primary-border: #D5DBD8;
+  --color-primary-border-hover: #BCC6C0;
+  --color-primary-hover: #436651;
+  --color-primary: #4B6F5A;
+  --color-primary-active: #3A5747;
+  --color-primary-text-hover: #3A5747;
+  --color-primary-text: #4B6F5A;
+  --color-primary-text-active: #344C3E;
+  --color-text: #141414;
+  --color-avatar-border: rgb(0 0 0 / 8%);
+  --color-scrollbar-thumb: var(--color-fill);
+  --color-text-secondary: #636261;
+  --color-text-tertiary: #797876;
+  --color-text-quaternary: #9E9D9C;
+  --color-text-on-primary: #FDFDFD;
+  --color-border: #BCBBBA;
+  --color-border-secondary: #DDDDDD;
+  --color-border-tertiary: #E6E6E6;
+  --color-border-quaternary: #EEEEEE;
+  --color-fill: #DFDFDF;
+  --color-fill-secondary: #EFEFEF;
+  --color-fill-tertiary: #F6F6F6;
+  --color-fill-tertiary-glass: rgba(124, 124, 124, 0.08);
+  --color-fill-quaternary: #FCFCFC;
+  --color-fill-disable: #DAD9D8;
+  --color-bg-container: #FFFFFF;
+  --color-bg-elevated: #F9F9F9;
+  --color-bg-layout: #FFFFFF;
+  --color-bg-spotlight: #FAFAFA;
+  --color-bg-mask: rgba(149, 149, 148, 0.4);
+  --color-bg-base: #FFFFFF;
+  --color-text-base: #0F0D0C;
+  --color-bg-highlight: #080807;
+  --color-bg-highlight-hover: #080807;
+  --color-white-opacity: rgba(255, 255, 255, 0);
+  --color-black-opacity: rgba(0, 0, 0, 0);
+  --color-link: #4D9868;
+  --color-error: #EC5B56;
+  --color-error-hover: #EE8079;
+  --color-error-bg: #FDF2F0;
+  --color-error-bg-hover: #FDF1F0;
+  --color-error-border: #F7CEC9;
+  --color-error-border-hover: #F2A7A1;
+  --color-info: #3B81E9;
+  --color-info-hover: #76BAF9;
+  --color-info-bg: #E9F6FE;
+  --color-info-bg-hover: #76BAF9;
+  --color-info-border: #BAE2FC;
+  --color-info-border-hover: #98CFFB;
+  --color-success: #579B6E;
+  --color-success-hover: #65AF7E;
+  --color-success-bg: #EBF7F0;
+  --color-success-bg-hover: #DDF1E5;
+  --color-success-border: #B3DDC2;
+  --color-success-border-hover: #90CEA6;
+  --color-warning: #EFB041;
+  --color-warning-hover: #F8D878;
+  --color-warning-bg: #FEFBE8;
+  --color-warning-bg-hover: #FDF1BE;
+  --color-warning-border: #FBE6C3;
+  --color-warning-border-hover: #F8D878;
+  --color-diff-insert: #AEC8BA;
+  --color-diff-insert-bg: #E4EEE8;
+  --color-diff-remove: #EA7485;
+  --color-diff-remove-bg: #E0D2D5;
+  --color-pink: #DA5597;
+  --color-pink-hover: #D997BA;
+  --color-pink-bg: #F5E4F2;
+  --color-pink-bg-hover: #FFFFFF;
+  --color-purple: #605CE5;
+  --color-purple-hover: #8080F7;
+  --color-purple-bg: #EBE9FD;
+  --color-purple-bg-hover: #32303F;
+  --color-yellow: #F2C647;
+  --color-yellow-hover: #ECD480;
+  --color-yellow-bg: #FDF3D3;
+  --color-yellow-bg-hover: #45402D;
+  --color-orange: #EA873F;
+  --color-orange-hover: #DB9053;
+  --color-orange-bg: #FCF0E0;
+  --color-orange-bg-hover: #E1A974;
+  --color-teal: #55B5A6;
+  --color-teal-hover: #74B1A9;
+  --color-teal-bg: #E3F6F1;
+  --color-teal-bg-hover: #99C3BE;
+  --color-blue: #3F8EF7;
+  --color-blue-hover: #83BAF0;
+  --color-blue-bg: #E1EDFD;
+  --color-blue-bg-hover: #99C3BE;
+  --color-cobalt: #082DFF;
+  --color-cobalt-hover: #173AFF;
+  --color-cobalt-bg: #D7DDFF;
+  --color-cobalt-bg-hover: #C9D1FF;
+  --color-starlight: #1354EE;
+  --color-starlight-hover: #2C6BFB;
+  --color-starlight-bg: #DFEAFF;
+  --color-starlight-bg-hover: #CBDDFF;
+  --color-mauve: #8E8C98;
+  --color-mauve-hover: #C0BFC7;
+  --color-mauve-bg: #F1F2F3;
+  --color-mauve-bg-hover: #99C3BE;
+  --color-slate: #20293A;
+  --color-slate-hover: #4A5567;
+  --color-slate-bg: #E3E8EF;
+  --color-slate-bg-hover: #99C3BE;
+  --color-lavender: #B49EF9;
+  --color-lavender-hover: #DED4FC;
+  --color-lavender-bg: #EBE4FD;
+  --color-lavender-bg-hover: #99C3BE;
+  --color-sage: #7CB196;
+  --color-sage-hover: #A7D1BA;
+  --color-sage-bg: #F0F3F2;
+  --color-sage-bg-hover: #99C3BE;
+  --color-mint: #7FBB7A;
+  --color-mint-hover: #A7D2A0;
+  --color-mint-bg: #E4F4E2;
+  --color-mint-bg-hover: #99C3BE;
+  /* Gloaming 用于装饰性填充和背景。正文和功能图标优先使用对应的语义前景色。 */
+  --color-gloaming: #D46D48;
+  /* 保留原色相，调低明度，确保小字号在高亮行上仍可读。 */
+  --color-gloaming-foreground: oklch(from var(--color-gloaming) calc(l - 0.12) c h);
+  --color-gloaming-hover: #E6AA94;
+  --color-gloaming-bg: #F4E5DF;
+  --color-gloaming-bg-hover: #DFC3B5;
+  --shadow-border:
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 1px 2px -1px rgba(0, 0, 0, 0.06),
+    0 2px 4px 0 rgba(0, 0, 0, 0.04);
+  --shadow-border-hover:
+    0 0 0 1px rgba(0, 0, 0, 0.08),
+    0 1px 2px -1px rgba(0, 0, 0, 0.08),
+    0 2px 4px 0 rgba(0, 0, 0, 0.06);
+  --color-shadow-2xs: rgba(0, 0, 0, 0.03);
+  --color-shadow-xs: rgba(0, 0, 0, 0.04);
+  --color-shadow-sm: rgba(0, 0, 0, 0.06);
+  --color-shadow-md: rgba(0, 0, 0, 0.08);
+  --color-shadow-lg: rgba(0, 0, 0, 0.1);
+  --color-shadow-xl: rgba(0, 0, 0, 0.12);
+  --color-shadow-2xl: rgba(0, 0, 0, 0.16);
+  --color-shadow-3xl: rgba(0, 0, 0, 0.3);
+  --color-shadow-scrim: rgba(0, 0, 0, 0.55);
+  --color-highlight-xs: rgba(255, 255, 255, 0.15);
+  --color-highlight-sm: rgba(255, 255, 255, 0.18);
+  --color-highlight-md: rgba(255, 255, 255, 0.22);
+  --color-highlight-lg: rgba(255, 255, 255, 0.35);
+  --color-highlight-xl: rgba(255, 255, 255, 0.4);
+}
+
+:root[data-theme="forest-light"] {
+  --color-fill-secondary: rgba(0, 0, 0, 0.07);
+  --color-avatar-bg-neutral: #EFEFEF;
+  --loop-chrome-window-bg: transparent;
+  --loop-chrome-shell-bg: rgba(255, 255, 255, 0.5);
+  --loop-chrome-content-bg: #FFFFFF;
+  --loop-chrome-content-blur: 0px;
+  --loop-chrome-blur: 24px;
+  --loop-noise-background: url("./assets/noise.webp");
+}
+
+:root[data-theme="forest-light"][data-forest-noise-background="on"] {
+  --loop-noise-opacity: 0.2;
+}
+
+/* 薄荷主题先复制 forest-light token，后续按主题方向逐步调整。 */
+:root[data-theme="mint-light"] {
+  --color-primary-bg: #E6F5F0;
+  --color-primary-bg-hover: #CFE9DF;
+  --color-primary-border: #A9D8C8;
+  --color-primary-border-hover: #8DCAB5;
+  --color-primary-hover: #66B89F;
+  --color-primary: #4FA98F;
+  --color-primary-active: #3F8F78;
+  --color-primary-text-hover: #1F6A57;
+  --color-primary-text: #267861;
+  --color-primary-text-active: #1A5647;
+  --color-text-on-primary: #F7FAF8;
+  --color-link: #2A7B68;
+  --color-text: #2F4B2D;
+  --color-text-secondary: #536157;
+  --color-text-tertiary: #737F76;
+  --color-text-quaternary: #98A29A;
+  --color-text-base: #2F4B2D;
+  --color-border: #AFCBC1;
+  --color-border-secondary: #D1E4DD;
+  --color-border-tertiary: #E1EEE9;
+  --color-border-quaternary: #EEF6F3;
+  --color-bg-layout: #F9FBF9;
+  --color-fill-secondary: rgba(0, 0, 0, 0.07);
+  --color-avatar-bg-neutral: #EFEFEF;
+  --loop-chrome-window-bg: transparent;
+  --loop-chrome-shell-bg: rgba(201, 232, 221, 0.54);
+  --loop-chrome-content-bg: #FFFFFF;
+  --loop-chrome-content-blur: 0px;
+  --loop-chrome-blur: 24px;
+}
+
+/* Windows 没有 macOS vibrancy 玻璃底，森林浅色工作台外框回退到三级 fill。 */
+:root[data-theme="forest-light"][data-platform="win32"] {
+  --loop-chrome-window-bg: var(--color-bg-layout);
+  --loop-chrome-shell-bg: var(--color-fill-tertiary);
+  --loop-chrome-blur: 0px;
+}
+
+:root[data-theme="mint-light"][data-platform="win32"] {
+  --loop-chrome-window-bg: #C9E8DD;
+  --loop-chrome-shell-bg: #C9E8DD;
+  --loop-chrome-blur: 0px;
+}
+
+/* 蜜蜂主题：参考 Buzz 父容器黄到青蓝的柔和渐变，让容器作为玻璃浮在渐变之上。 */
+:root[data-theme="bee-light"] {
+  --color-primary: #0D0D0D;
+  --color-bg-layout: #FFFFFF;
+  --color-bg-spotlight: #d5dcbb;
+  --loop-chrome-window-bg: linear-gradient(180deg, #e6e6b6 0%, #c4d0da 100%);
+  --loop-chrome-shell-bg: rgba(255, 255, 255, 0.22);
+  --loop-chrome-content-bg: #FFFFFF;
+  --loop-chrome-content-blur: 0px;
+  --loop-chrome-blur: 24px;
+  --loop-sidebar-hover-bg: rgb(0 0 0 / 4%);
+  --loop-sidebar-active-bg: rgb(0 0 0 / 7%);
+}
+
+/* 羊皮纸主题：Anthropic 风格的暖纸面，primary 使用偏橙红的陶土色。 */
+:root[data-theme="light-parchment"] {
+  --color-primary-bg: #F1F0ED;
+  --color-primary-bg-hover: #E9E8E5;
+  --color-primary-border: #F2C7B6;
+  --color-primary-border-hover: #E5A58E;
+  --color-primary-hover: #B24E32;
+  --color-primary: #C96442;
+  --color-primary-active: #A9432A;
+  --color-primary-text-hover: #B24E32;
+  --color-primary-text: #C96442;
+  --color-primary-text-active: #A9432A;
+  --color-text-on-primary: #FFF9F4;
+  --color-text: #202116;
+  --color-text-secondary: #4A463C;
+  --color-text-tertiary: #6B665C;
+  --color-text-quaternary: #A7A49B;
+  --color-border: #D4CFC6;
+  --color-border-secondary: #E5E1D9;
+  --color-border-tertiary: #EDE9E2;
+  --color-border-quaternary: #F3EFE8;
+  --color-fill: #F1F0ED;
+  --color-fill-secondary: #E9E8E5;
+  --color-fill-tertiary: #F5F4F1;
+  --color-fill-tertiary-glass: rgba(124, 124, 124, 0.08);
+  --color-fill-quaternary: #FAF9F7;
+  --color-fill-disable: #DEDDD9;
+  --color-bg-container: #FFFFFF;
+  --color-bg-elevated: #F6F5F3;
+  --color-bg-layout: #FBFBFA;
+  --color-bg-spotlight: #FFFFFF;
+  --color-bg-mask: rgba(0, 0, 0, 0.5);
+  --color-bg-base: #FFFFFF;
+  --color-text-base: #202116;
+  --color-bg-highlight: #202116;
+  --color-bg-highlight-hover: #2D2A22;
+  --color-white-opacity: rgba(255, 255, 255, 0);
+  --color-black-opacity: rgba(0, 0, 0, 0);
+  --color-link: #C96442;
+  --color-error: #C9363E;
+  --color-error-hover: #A82B31;
+  --color-error-bg: #FFF2F0;
+  --color-error-bg-hover: #FFF1F0;
+  --color-error-border: #FFCCC7;
+  --color-error-border-hover: #FFA39E;
+  --color-success: #5A7A5E;
+  --color-success-hover: #6B8F71;
+  --color-success-bg: #EEF2ED;
+  --color-success-bg-hover: #E4EBE2;
+  --color-success-border: #C5D4C4;
+  --color-success-border-hover: #AFC5AE;
+  --color-warning: #8A5A00;
+  --color-warning-hover: #6F4800;
+  --color-warning-bg: #FFFBE6;
+  --color-warning-bg-hover: #FFF3CF;
+  --color-warning-border: #FFE5BF;
+  --color-warning-border-hover: #FFD666;
+  --color-diff-insert: #A6DCBA;
+  --color-diff-insert-bg: #D9EBE0;
+  --color-diff-remove: #FC6B83;
+  --color-diff-remove-bg: #E3D1D5;
+  --color-pink: #EC4899;
+  --color-pink-bg: #F9E3F3;
+  --color-pink-hover: #F5D4EB;
+  --color-purple: #615CED;
+  --color-purple-bg: #EBE9FF;
+  --color-purple-hover: #DDDAFF;
+  --color-yellow: #FAC414;
+  --color-yellow-bg: #FFF3CF;
+  --color-yellow-hover: #FFE9A8;
+  --color-orange: #FA8125;
+  --color-orange-bg: #FFEFDE;
+  --color-orange-hover: #FFE3C7;
+  --color-teal: #14B8A6;
+  --color-teal-bg: #DEF7F1;
+  --color-teal-hover: #CAF0E8;
+  --color-blue: #0090FF;
+  --color-blue-bg: #DEEDFF;
+  --color-blue-hover: #C8E3FF;
+  --color-mauve: #8E8C99;
+  --color-mauve-bg: #F1F2F3;
+  --color-mauve-hover: #E4E5E7;
+  --color-slate: #1E293B;
+  --color-slate-bg: #E2E8F0;
+  --color-slate-hover: #EFEFEF;
+  --color-lavender: #B99DFF;
+  --color-lavender-bg: #ECE4FF;
+  --color-lavender-hover: #E0D4FF;
+  --color-sage: #6BB394;
+  --color-sage-bg: #EFF3F2;
+  --color-sage-hover: #E2EAE8;
+  --loop-chrome-window-bg: #FDFCFA;
+  --loop-chrome-shell-bg: rgba(255, 255, 255, 0.74);
+  --loop-chrome-content-bg: #FFFFFF;
+  --loop-chrome-content-blur: 0px;
+  --loop-chrome-blur: 24px;
+  --loop-sidebar-hover-bg: rgb(0 0 0 / 4%);
+  --loop-sidebar-active-bg: rgb(0 0 0 / 7%);
+}
+
+/* 所有暗色主题先消费同一组完整暗色语义 token，再由家族变体覆盖品牌与表面色。 */
+.tooltip-content[data-theme="forest-dark"],
+html[data-theme="forest-dark"],
+html[data-theme="bee-dark"],
+html[data-theme="mint-dark"],
+html[data-theme="parchment-dark"] {
+  --color-primary-bg: #14261C;
+  --color-primary-bg-hover: #1A2E21;
+  --color-primary-border: #335942;
+  --color-primary-border-hover: #407354;
+  --color-primary-hover: #9BE6B3;
+  --color-primary: #5CB870;
+  --color-primary-active: #73CD94;
+  --color-primary-text-hover: #9BE6B3;
+  --color-primary-text: #8EE5A1;
+  --color-primary-text-active: #9BE6B3;
+  --color-text: #eeeeeb;
+  --color-avatar-border: rgb(255 255 255 / 8%);
+  --color-scrollbar-thumb: var(--color-border);
+  --color-text-secondary: #b4b4ac;
+  --color-text-tertiary: #7b7b74;
+  --color-text-quaternary: #585853;
+  --color-text-on-primary: #080807;
+  --color-border: #3b3a35;
+  --color-border-secondary: #31312d;
+  --color-border-tertiary: #292926;
+  --color-border-quaternary: #20201E;
+  --color-fill: #31312d;
+  --color-fill-secondary: #292926;
+  --color-fill-tertiary: #22221f;
+  --color-fill-tertiary-glass: rgba(124, 124, 124, 0.08);
+  --color-fill-quaternary: #22221f;
+  --color-fill-disable: #3b3a35;
+  --color-bg-container: #111110;
+  --color-bg-elevated: #22221f;
+  --color-bg-layout: #111110;
+  --color-bg-spotlight: #22221f;
+  --color-bg-mask: #242421;
+  --color-bg-base: #0E0E0E;
+  --color-text-base: #eeeeeb;
+  --color-bg-highlight: #ffffff;
+  --color-bg-highlight-hover: #eeeeeb;
+  --color-switch-track-off: color-mix(in srgb, var(--color-fill) 72%, white);
+  --color-white-opacity: rgba(0, 0, 0, 0);
+  --color-black-opacity: #FFFFFF;
+  --color-link: #8EE5A1;
+  --color-error: #FF4D4F;
+  --color-error-hover: #FF7875;
+  --color-error-bg: #4A1A1B;
+  --color-error-bg-hover: #4A1C1B;
+  --color-error-border: #663338;
+  --color-error-border-hover: #5C292E;
+  --color-info: #0B83F1;
+  --color-info-hover: #5EBCFF;
+  --color-info-bg: #1A2838;
+  --color-info-bg-hover: #223244;
+  --color-info-border: #2A4050;
+  --color-info-border-hover: #354A5C;
+  --color-success: #73CD94;
+  --color-success-hover: #8EE5A1;
+  --color-success-bg: #14261C;
+  --color-success-bg-hover: #1A2E21;
+  --color-success-border: #335942;
+  --color-success-border-hover: #407354;
+  --color-warning: #FAAD14;
+  --color-warning-hover: #FFD666;
+  --color-warning-bg: #4A4019;
+  --color-warning-bg-hover: #4A401F;
+  --color-warning-border: #664D19;
+  --color-warning-border-hover: #FFD666;
+  --color-diff-insert: #73CD94;
+  --color-diff-insert-bg: #14261C;
+  --color-diff-remove: #FC6B83;
+  --color-diff-remove-bg: #1C2E2A;
+  --color-pink: #F472B6;
+  --color-pink-bg: #3A1D2C;
+  --color-pink-hover: #F9A8D4;
+  --color-purple: #9B96FF;
+  --color-purple-bg: #201D3D;
+  --color-purple-hover: #B2AEFF;
+  --color-yellow: #FAC414;
+  --color-yellow-bg: #4A4030;
+  --color-yellow-hover: #F1D372;
+  --color-orange: #FA8125;
+  --color-orange-bg: #3B2415;
+  --color-orange-hover: #E88C45;
+  --color-teal: #4DD4C4;
+  --color-teal-bg: #12322E;
+  --color-teal-hover: #79E0D4;
+  --color-blue: #4BA8FF;
+  --color-blue-bg: #132A40;
+  --color-blue-hover: #75BEFF;
+  --color-cobalt: #8496FF;
+  --color-cobalt-hover: #A9B6FF;
+  --color-cobalt-bg: #282C40;
+  --color-cobalt-bg-hover: #343958;
+  --color-starlight: #3B76F8;
+  --color-starlight-hover: #5B90FF;
+  --color-starlight-bg: #152139;
+  --color-starlight-bg-hover: #1E2F53;
+  --color-mauve: #B3B0BD;
+  --color-mauve-bg: #2A2830;
+  --color-mauve-hover: #3A3742;
+  --color-slate: #CBD5E1;
+  --color-slate-bg: #263141;
+  --color-slate-hover: #334155;
+  --color-lavender: #C9B5FF;
+  --color-lavender-bg: #2A2140;
+  --color-lavender-hover: #3A2D59;
+  --color-sage: #8FC9AE;
+  --color-sage-bg: #1C2E25;
+  --color-sage-hover: #294336;
+  --color-mint: #8ED69A;
+  --color-mint-hover: #AAE4B3;
+  --color-mint-bg: #1D3424;
+  --color-mint-bg-hover: #294832;
+  --color-gloaming: #D46D48;
+  --color-gloaming-foreground: oklch(from var(--color-gloaming) calc(l + 0.105) c h);
+  --color-gloaming-hover: #E6AA94;
+  --color-gloaming-bg: #6B3E29;
+  --color-gloaming-bg-hover: #814F37;
+  --color-shadow-2xs: rgba(0, 0, 0, 0.03);
+  --color-shadow-xs: rgba(0, 0, 0, 0.04);
+  --color-shadow-sm: rgba(0, 0, 0, 0.06);
+  --color-shadow-md: rgba(0, 0, 0, 0.08);
+  --color-shadow-lg: rgba(0, 0, 0, 0.1);
+  --color-shadow-xl: rgba(0, 0, 0, 0.12);
+  --color-shadow-2xl: rgba(0, 0, 0, 0.16);
+  --color-shadow-3xl: rgba(0, 0, 0, 0.3);
+  --color-shadow-scrim: rgba(0, 0, 0, 0.55);
+  --color-highlight-xs: rgba(255, 255, 255, 0.15);
+  --color-highlight-sm: rgba(255, 255, 255, 0.18);
+  --color-highlight-md: rgba(255, 255, 255, 0.22);
+  --color-highlight-lg: rgba(255, 255, 255, 0.35);
+  --color-highlight-xl: rgba(255, 255, 255, 0.4);
+  --loop-chrome-window-bg: transparent;
+  --loop-chrome-shell-bg: rgba(0, 0, 0, 0.4);
+  --loop-chrome-content-bg: #1c1b19;
+  --loop-chrome-content-blur: 0px;
+  --loop-chrome-blur: 24px;
+  --loop-noise-background: url("./assets/noise.webp");
+}
+
+/* Mint Dark 使用偏冷的薄荷绿和低彩度深绿表面，保留清透感而不变成 Forest Dark 的替代色。 */
+html[data-theme="mint-dark"] {
+  --color-primary-bg: #122A24;
+  --color-primary-bg-hover: #18362E;
+  --color-primary-border: #285546;
+  --color-primary-border-hover: #34705D;
+  --color-primary-hover: #8DE2C5;
+  --color-primary: #62C9A8;
+  --color-primary-active: #76D9B9;
+  --color-primary-text-hover: #8DE2C5;
+  --color-primary-text: #75D7B7;
+  --color-primary-text-active: #9CE8CE;
+  --color-text-on-primary: #07130F;
+  --color-text: #EAF3EF;
+  --color-text-secondary: #B0C3BA;
+  --color-text-tertiary: #788F85;
+  --color-text-quaternary: #52645C;
+  --color-border: #394A42;
+  --color-border-secondary: #314039;
+  --color-border-tertiary: #27332E;
+  --color-border-quaternary: #1D2722;
+  --color-fill: #2B3731;
+  --color-fill-secondary: #232E29;
+  --color-fill-tertiary: #1A2420;
+  --color-fill-quaternary: #151E1A;
+  --color-fill-disable: #394A42;
+  --color-bg-container: #0E1411;
+  --color-bg-elevated: #1A2420;
+  --color-bg-layout: #0B110E;
+  --color-bg-spotlight: #1A2822;
+  --color-bg-mask: #1E2521;
+  --color-bg-base: #0A0F0D;
+  --color-text-base: #EAF3EF;
+  --color-bg-highlight: #EAF3EF;
+  --color-bg-highlight-hover: #D8E7E0;
+  --color-link: #75D7B7;
+  --loop-chrome-window-bg: var(--color-bg-layout);
+  --loop-chrome-shell-bg: #112820;
+  --loop-chrome-content-bg: #121A16;
+  --loop-chrome-blur: 0px;
+  --loop-noise-background: none;
+}
+
+/* Bee Dark 以蜂蜜黄作为主色，暗色外框使用稳定实色，避免亮色玻璃语义延续到暗色模式。 */
+html[data-theme="bee-dark"] {
+  --color-primary-bg: #2E2916;
+  --color-primary-bg-hover: #3A331A;
+  --color-primary-border: #5A4D1F;
+  --color-primary-border-hover: #76652A;
+  --color-primary-hover: #F0DA78;
+  --color-primary: #E0C65C;
+  --color-primary-active: #E8D06E;
+  --color-primary-text-hover: #F0DA78;
+  --color-primary-text: #E6CE6A;
+  --color-primary-text-active: #F4DF83;
+  --color-text-on-primary: #171407;
+  --color-text: #F2F1E8;
+  --color-text-secondary: #C1BFB1;
+  --color-text-tertiary: #89877A;
+  --color-text-quaternary: #626056;
+  --color-border: #47483F;
+  --color-border-secondary: #3B3D36;
+  --color-border-tertiary: #30322D;
+  --color-border-quaternary: #252721;
+  --color-fill: #363830;
+  --color-fill-secondary: #2C2E28;
+  --color-fill-tertiary: #23251F;
+  --color-fill-quaternary: #1D1F1A;
+  --color-fill-disable: #47483F;
+  --color-bg-container: #12130F;
+  --color-bg-elevated: #20221D;
+  --color-bg-layout: #10110E;
+  --color-bg-spotlight: #292919;
+  --color-bg-mask: #22231D;
+  --color-bg-base: #0F100D;
+  --color-text-base: #F2F1E8;
+  --color-bg-highlight: #F2F1E8;
+  --color-bg-highlight-hover: #DFDED4;
+  --color-link: #E6CE6A;
+  --loop-chrome-window-bg: var(--color-bg-layout);
+  --loop-chrome-shell-bg: #10110E;
+  --loop-chrome-content-bg: #171814;
+  --loop-chrome-blur: 0px;
+  --loop-noise-background: none;
+}
+
+/* Parchment Dark 保留羊皮纸的暖灰纸面和陶土主色，避免落入中性黑灰。 */
+html[data-theme="parchment-dark"] {
+  --color-primary-bg: #321F19;
+  --color-primary-bg-hover: #43271F;
+  --color-primary-border: #704233;
+  --color-primary-border-hover: #925440;
+  --color-primary-hover: #EEA184;
+  --color-primary: #E08A68;
+  --color-primary-active: #E79576;
+  --color-primary-text-hover: #EEA184;
+  --color-primary-text: #E79576;
+  --color-primary-text-active: #F3AE93;
+  --color-text-on-primary: #1B0E09;
+  --color-text: #F1ECE5;
+  --color-text-secondary: #C2B7AC;
+  --color-text-tertiary: #8E8175;
+  --color-text-quaternary: #665B52;
+  --color-border: #4B433B;
+  --color-border-secondary: #413A33;
+  --color-border-tertiary: #352F2A;
+  --color-border-quaternary: #292520;
+  --color-fill: #3B352F;
+  --color-fill-secondary: #302B26;
+  --color-fill-tertiary: #26221D;
+  --color-fill-quaternary: #201C18;
+  --color-fill-disable: #4B433B;
+  --color-bg-container: #171512;
+  --color-bg-elevated: #26221D;
+  --color-bg-layout: #151310;
+  --color-bg-spotlight: #2C251F;
+  --color-bg-mask: #27221E;
+  --color-bg-base: #12100E;
+  --color-text-base: #F1ECE5;
+  --color-bg-highlight: #F1ECE5;
+  --color-bg-highlight-hover: #DED5CC;
+  --color-link: #E79576;
+  --loop-chrome-window-bg: var(--color-bg-layout);
+  --loop-chrome-shell-bg: #292017;
+  --loop-chrome-content-bg: #1B1815;
+  --loop-chrome-blur: 0px;
+  --loop-noise-background: none;
+}
+
+html[data-theme="forest-dark"][data-forest-noise-background="on"] {
+  --loop-noise-opacity: 1;
+}
+
+/* Windows 不提供侧栏噪点效果；即使存在旧偏好值也必须保持实色回退。 */
+:root[data-platform="win32"] {
+  --loop-noise-background: none;
+  --loop-noise-opacity: 0;
+}
+
+/* 装饰性轮廓阴影在暗色主题中退化为轻微亮色描边，避免黑色投影淹没在深色表面中。 */
+:root[data-theme="forest-dark"],
+:root[data-theme="bee-dark"],
+:root[data-theme="mint-dark"],
+:root[data-theme="parchment-dark"] {
+  --shadow-border: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-border-hover: 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --loop-sidebar-hover-bg: color-mix(in srgb, var(--color-fill-secondary) 92%, white);
+  --loop-sidebar-active-bg: color-mix(in srgb, var(--color-fill-secondary) 88%, white);
+  --loop-sidebar-switcher-active-bg: color-mix(in srgb, var(--color-fill-secondary) 88%, white);
+  --color-button-raised-bg: var(--color-fill-secondary);
+  --color-button-raised-bg-hover: var(--color-fill);
+  --shadow-forge-card:
+    inset 0 1px 0 rgb(255 255 255 / 4%),
+    inset 0 0 0 1px rgb(255 255 255 / 2%),
+    0 1px 1px rgb(0 0 0 / 24%);
+  --shadow-forge-card-hover: var(--shadow-forge-card);
+  --shadow-button-raised:
+    0 1px 1px color-mix(in srgb, var(--color-shadow-3xl) 80%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--color-highlight-xs) 33%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--color-highlight-xs) 47%, transparent);
+}
+
+/* Forest Dark 使用低彩度灰绿阶，缩小正文与背景的亮度跨度，并让输入面高于阅读面。 */
+.tooltip-content[data-theme="forest-dark"],
+html[data-theme="forest-dark"] {
+  --color-primary: #4D9C61;
+  --color-primary-hover: #62AD78;
+  --color-primary-active: #428955;
+  --color-text: #D9DCD9;
+  --color-text-secondary: #B3BAB4;
+  --color-text-tertiary: #949D96;
+  --color-text-quaternary: #8A948C;
+  --color-text-base: #D9DCD9;
+  --color-border: #4B554D;
+  --color-border-secondary: #404842;
+  --color-border-tertiary: #363C37;
+  --color-border-quaternary: #2B302C;
+  --color-fill: #363D37;
+  --color-fill-secondary: #2D332E;
+  --color-fill-tertiary: #252B26;
+  --color-fill-quaternary: #212622;
+  --color-fill-disable: #363C37;
+  --color-bg-container: #191B1A;
+  --color-bg-layout: #191B1A;
+  --color-bg-base: #222523;
+  --color-bg-elevated: #252825;
+  --color-bg-spotlight: #292E2A;
+  --color-bg-mask: #191B1A;
+  --loop-chrome-window-bg: #242624;
+  --loop-chrome-shell-bg: #242624;
+  --loop-chrome-content-bg: var(--color-bg-container);
+  --loop-sidebar-hover-bg: #2C312D;
+  --loop-sidebar-active-bg: #343B35;
+  --loop-sidebar-switcher-active-bg: #343B35;
+}
+
+:root[data-visual-effects="off"] {
+  --loop-chrome-content-blur: 0px;
+  --loop-chrome-blur: 0px;
+  --loop-noise-background: none;
+  --loop-noise-opacity: 0;
+  --loop-floating-layer-bg: var(--color-bg-container);
+  --loop-dialog-overlay-backdrop-filter: none;
+  --loop-floating-layer-backdrop-filter: none;
+  --loop-glass-surface-bg: var(--color-bg-container);
+  --loop-glass-surface-backdrop-filter: none;
+  --loop-glass-subtle-surface-bg: var(--color-bg-container);
+  --loop-glass-subtle-surface-backdrop-filter: none;
+  --loop-glass-control-backdrop-filter: none;
+}
+
+.loop-chrome-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background-image: var(--loop-noise-background);
+  background-repeat: repeat;
+  background-size: var(--loop-noise-size);
+  opacity: var(--loop-noise-opacity);
+}
+
+:root, [data-theme] {
+  /* Deco 描边随当前主题的前景与容器色变化。 */
+  --color-pink-border: color-mix(in srgb, var(--color-pink) 40%, var(--color-bg-container));
+  --color-purple-border: color-mix(in srgb, var(--color-purple) 40%, var(--color-bg-container));
+  --color-yellow-border: color-mix(in srgb, var(--color-yellow) 40%, var(--color-bg-container));
+  --color-orange-border: color-mix(in srgb, var(--color-orange) 40%, var(--color-bg-container));
+  --color-teal-border: color-mix(in srgb, var(--color-teal) 40%, var(--color-bg-container));
+  --color-blue-border: color-mix(in srgb, var(--color-blue) 40%, var(--color-bg-container));
+  --color-cobalt-border: color-mix(in srgb, var(--color-cobalt) 40%, var(--color-bg-container));
+  --color-starlight-border: color-mix(in srgb, var(--color-starlight) 40%, var(--color-bg-container));
+  --color-mauve-border: color-mix(in srgb, var(--color-mauve) 40%, var(--color-bg-container));
+  --color-slate-border: color-mix(in srgb, var(--color-slate) 40%, var(--color-bg-container));
+  --color-lavender-border: color-mix(in srgb, var(--color-lavender) 40%, var(--color-bg-container));
+  --color-sage-border: color-mix(in srgb, var(--color-sage) 40%, var(--color-bg-container));
+  --color-mint-border: color-mix(in srgb, var(--color-mint) 40%, var(--color-bg-container));
+}
+
+/* 用量表达数量强弱，独立于成功状态；默认最高档跟随品牌主色。 */
+:root, [data-theme] {
+  --color-usage-surface: var(--color-bg-base);
+  --color-usage-level-0: var(--color-fill-secondary);
+  --color-usage-level-1: color-mix(in srgb, var(--color-primary) 18%, var(--color-usage-surface));
+  --color-usage-level-2: color-mix(in srgb, var(--color-primary) 38%, var(--color-usage-surface));
+  --color-usage-level-3: color-mix(in srgb, var(--color-primary) 58%, var(--color-usage-surface));
+  --color-usage-level-4: color-mix(in srgb, var(--color-primary) 79%, var(--color-usage-surface));
+  --color-usage-level-5: var(--color-primary);
+}
+
+[data-theme="dark"],
+[data-theme="forest-dark"],
+[data-theme="mint-dark"],
+[data-theme="bee-dark"],
+[data-theme="parchment-dark"] {
+  --color-usage-surface: color-mix(in srgb, var(--color-bg-base) 60%, var(--color-bg-container));
+  --color-usage-level-1: color-mix(in srgb, var(--color-primary) 30%, var(--color-usage-surface));
+  --color-usage-level-2: color-mix(in srgb, var(--color-primary) 47.5%, var(--color-usage-surface));
+  --color-usage-level-3: color-mix(in srgb, var(--color-primary) 65%, var(--color-usage-surface));
+  --color-usage-level-4: color-mix(in srgb, var(--color-primary) 82.5%, var(--color-usage-surface));
+}
+
+/* Bee Light 用量保留蜂蜜色意象，不改变全局黑色主色与交互语义。 */
+[data-theme="bee-light"] {
+  --color-usage-level-1: #F8EBC0;
+  --color-usage-level-2: #EFD68A;
+  --color-usage-level-3: #DFBA53;
+  --color-usage-level-4: #C99B2B;
+  --color-usage-level-5: #A87912;
+}
+
+@theme reference {
+  --color-usage-surface: var(--color-usage-surface);
+  --color-usage-level-0: var(--color-usage-level-0);
+  --color-usage-level-1: var(--color-usage-level-1);
+  --color-usage-level-2: var(--color-usage-level-2);
+  --color-usage-level-3: var(--color-usage-level-3);
+  --color-usage-level-4: var(--color-usage-level-4);
+  --color-usage-level-5: var(--color-usage-level-5);
+
+  --color-pink-border: var(--color-pink-border);
+  --color-purple-border: var(--color-purple-border);
+  --color-yellow-border: var(--color-yellow-border);
+  --color-orange-border: var(--color-orange-border);
+  --color-teal-border: var(--color-teal-border);
+  --color-blue-border: var(--color-blue-border);
+  --color-cobalt-border: var(--color-cobalt-border);
+  --color-starlight-border: var(--color-starlight-border);
+  --color-mauve-border: var(--color-mauve-border);
+  --color-slate-border: var(--color-slate-border);
+  --color-lavender-border: var(--color-lavender-border);
+  --color-sage-border: var(--color-sage-border);
+  --color-mint-border: var(--color-mint-border);
+
+  --color-primary-bg: var(--color-primary-bg);
+  --color-primary-bg-hover: var(--color-primary-bg-hover);
+  --color-primary-border: var(--color-primary-border);
+  --color-primary-border-hover: var(--color-primary-border-hover);
+  --color-primary-hover: var(--color-primary-hover);
+  --color-primary: var(--color-primary);
+  --color-primary-active: var(--color-primary-active);
+  --color-primary-text-hover: var(--color-primary-text-hover);
+  --color-primary-text: var(--color-primary-text);
+  --color-primary-text-active: var(--color-primary-text-active);
+  --color-button-raised-bg: var(--color-button-raised-bg);
+  --color-button-raised-bg-hover: var(--color-button-raised-bg-hover);
+  --color-text: var(--color-text);
+  --color-text-secondary: var(--color-text-secondary);
+  --color-text-tertiary: var(--color-text-tertiary);
+  --color-text-quaternary: var(--color-text-quaternary);
+  --color-text-on-primary: var(--color-text-on-primary);
+  --color-border: var(--color-border);
+  --color-border-secondary: var(--color-border-secondary);
+  --color-border-tertiary: var(--color-border-tertiary);
+  --color-border-quaternary: var(--color-border-quaternary);
+  --color-fill: var(--color-fill);
+  --color-fill-secondary: var(--color-fill-secondary);
+  --color-fill-tertiary: var(--color-fill-tertiary);
+  --color-fill-tertiary-glass: var(--color-fill-tertiary-glass);
+  --color-fill-quaternary: var(--color-fill-quaternary);
+  --color-fill-disable: var(--color-fill-disable);
+  --color-bg-container: var(--color-bg-container);
+  --color-bg-elevated: var(--color-bg-elevated);
+  --color-bg-layout: var(--color-bg-layout);
+  --color-bg-spotlight: var(--color-bg-spotlight);
+  --color-bg-mask: var(--color-bg-mask);
+  --color-bg-base: var(--color-bg-base);
+  --color-text-base: var(--color-text-base);
+  --color-bg-highlight: var(--color-bg-highlight);
+  --color-bg-highlight-hover: var(--color-bg-highlight-hover);
+  --color-white-opacity: var(--color-white-opacity);
+  --color-black-opacity: var(--color-black-opacity);
+  --color-link: var(--color-link);
+  --color-error: var(--color-error);
+  --color-error-hover: var(--color-error-hover);
+  --color-error-bg: var(--color-error-bg);
+  --color-error-bg-hover: var(--color-error-bg-hover);
+  --color-error-border: var(--color-error-border);
+  --color-error-border-hover: var(--color-error-border-hover);
+  --color-info: var(--color-info);
+  --color-info-hover: var(--color-info-hover);
+  --color-info-bg: var(--color-info-bg);
+  --color-info-bg-hover: var(--color-info-bg-hover);
+  --color-info-border: var(--color-info-border);
+  --color-info-border-hover: var(--color-info-border-hover);
+  --color-success: var(--color-success);
+  --color-success-hover: var(--color-success-hover);
+  --color-success-bg: var(--color-success-bg);
+  --color-success-bg-hover: var(--color-success-bg-hover);
+  --color-success-border: var(--color-success-border);
+  --color-success-border-hover: var(--color-success-border-hover);
+  --color-warning: var(--color-warning);
+  --color-warning-hover: var(--color-warning-hover);
+  --color-warning-bg: var(--color-warning-bg);
+  --color-warning-bg-hover: var(--color-warning-bg-hover);
+  --color-warning-border: var(--color-warning-border);
+  --color-warning-border-hover: var(--color-warning-border-hover);
+  --color-diff-insert: var(--color-diff-insert);
+  --color-diff-insert-bg: var(--color-diff-insert-bg);
+  --color-diff-remove: var(--color-diff-remove);
+  --color-diff-remove-bg: var(--color-diff-remove-bg);
+  --color-pink: var(--color-pink);
+  --color-pink-hover: var(--color-pink-hover);
+  --color-pink-bg: var(--color-pink-bg);
+  --color-pink-bg-hover: var(--color-pink-bg-hover);
+  --color-purple: var(--color-purple);
+  --color-purple-hover: var(--color-purple-hover);
+  --color-purple-bg: var(--color-purple-bg);
+  --color-purple-bg-hover: var(--color-purple-bg-hover);
+  --color-yellow: var(--color-yellow);
+  --color-yellow-hover: var(--color-yellow-hover);
+  --color-yellow-bg: var(--color-yellow-bg);
+  --color-yellow-bg-hover: var(--color-yellow-bg-hover);
+  --color-orange: var(--color-orange);
+  --color-orange-hover: var(--color-orange-hover);
+  --color-orange-bg: var(--color-orange-bg);
+  --color-orange-bg-hover: var(--color-orange-bg-hover);
+  --color-teal: var(--color-teal);
+  --color-teal-hover: var(--color-teal-hover);
+  --color-teal-bg: var(--color-teal-bg);
+  --color-teal-bg-hover: var(--color-teal-bg-hover);
+  --color-blue: var(--color-blue);
+  --color-blue-hover: var(--color-blue-hover);
+  --color-blue-bg: var(--color-blue-bg);
+  --color-blue-bg-hover: var(--color-blue-bg-hover);
+  --color-cobalt: var(--color-cobalt);
+  --color-cobalt-hover: var(--color-cobalt-hover);
+  --color-cobalt-bg: var(--color-cobalt-bg);
+  --color-cobalt-bg-hover: var(--color-cobalt-bg-hover);
+  --color-starlight: var(--color-starlight);
+  --color-starlight-hover: var(--color-starlight-hover);
+  --color-starlight-bg: var(--color-starlight-bg);
+  --color-starlight-bg-hover: var(--color-starlight-bg-hover);
+  --color-mauve: var(--color-mauve);
+  --color-mauve-hover: var(--color-mauve-hover);
+  --color-mauve-bg: var(--color-mauve-bg);
+  --color-mauve-bg-hover: var(--color-mauve-bg-hover);
+  --color-slate: var(--color-slate);
+  --color-slate-hover: var(--color-slate-hover);
+  --color-slate-bg: var(--color-slate-bg);
+  --color-slate-bg-hover: var(--color-slate-bg-hover);
+  --color-lavender: var(--color-lavender);
+  --color-lavender-hover: var(--color-lavender-hover);
+  --color-lavender-bg: var(--color-lavender-bg);
+  --color-lavender-bg-hover: var(--color-lavender-bg-hover);
+  --color-sage: var(--color-sage);
+  --color-sage-hover: var(--color-sage-hover);
+  --color-sage-bg: var(--color-sage-bg);
+  --color-sage-bg-hover: var(--color-sage-bg-hover);
+  --color-mint: var(--color-mint);
+  --color-mint-hover: var(--color-mint-hover);
+  --color-mint-bg: var(--color-mint-bg);
+  --color-mint-bg-hover: var(--color-mint-bg-hover);
+  --color-gloaming: var(--color-gloaming);
+  --color-gloaming-foreground: var(--color-gloaming-foreground);
+  --color-gloaming-hover: var(--color-gloaming-hover);
+  --color-gloaming-bg: var(--color-gloaming-bg);
+  --color-gloaming-bg-hover: var(--color-gloaming-bg-hover);
+  --color-shadow-2xs: var(--color-shadow-2xs);
+  --color-shadow-xs: var(--color-shadow-xs);
+  --color-shadow-sm: var(--color-shadow-sm);
+  --color-shadow-md: var(--color-shadow-md);
+  --color-shadow-lg: var(--color-shadow-lg);
+  --color-shadow-xl: var(--color-shadow-xl);
+  --color-shadow-2xl: var(--color-shadow-2xl);
+  --color-shadow-3xl: var(--color-shadow-3xl);
+  --color-shadow-scrim: var(--color-shadow-scrim);
+  --shadow-border: var(--shadow-border);
+  --shadow-border-hover: var(--shadow-border-hover);
+  --shadow-button-raised: var(--shadow-button-raised);
+  --shadow-button-raised-focus: var(--shadow-button-raised-focus);
+  --shadow-input-focus: var(--shadow-input-focus);
+  --shadow-natural-sm: 0 1px 1px var(--color-shadow-xs), 0 4px 12px -6px var(--color-shadow-lg), inset 0 1px 0 var(--color-highlight-md);
+  --shadow-surface-subtle: 0 1px 1px var(--color-shadow-2xs);
+  --shadow-forge-card: var(--shadow-forge-card);
+  --shadow-forge-card-hover: var(--shadow-forge-card-hover);
+  --shadow-surface-floating: 0 1px 2px var(--color-shadow-2xs), 0 4px 12px -6px var(--color-shadow-sm);
+  --color-highlight-xs: var(--color-highlight-xs);
+  --color-highlight-sm: var(--color-highlight-sm);
+  --color-highlight-md: var(--color-highlight-md);
+  --color-highlight-lg: var(--color-highlight-lg);
+  --color-highlight-xl: var(--color-highlight-xl);
+}
+
+/* 暗色图表提高系列明度，组件无需识别主题家族。 */
+:root[data-theme="dark"],
+:root[data-theme="forest-dark"],
+:root[data-theme="bee-dark"],
+:root[data-theme="mint-dark"],
+:root[data-theme="parchment-dark"] {
+  --color-chart-1: #8CCAA5;
+  --color-chart-2: #87B9E8;
+  --color-chart-3: #C3A0DF;
+  --color-chart-4: #E0B16C;
+  --color-chart-5: #E29CAF;
+}

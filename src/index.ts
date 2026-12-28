@@ -45,6 +45,7 @@ import {
   PLUGIN_VERSION,
   RESOLUTION_TIERS,
   RPC_ROUTE_PATH,
+  SAMPLE_ROUTE_PATH,
   STAGE_ROUTE_PATH,
   STUDIO_ROUTE_PATH,
   VIDEO_GEN_MODEL_IDS,
@@ -100,6 +101,7 @@ export {
   PLUGIN_VERSION,
   RESOLUTION_TIERS,
   RPC_ROUTE_PATH,
+  SAMPLE_ROUTE_PATH,
   STAGE_ROUTE_PATH,
   STUDIO_ROUTE_PATH,
   VIDEO_CANCEL_TOOL,
@@ -365,6 +367,7 @@ export function apply(ctx: Context, config: Config): void {
     demoStepMs: resolved.demoStepMs,
     mediaPath: MEDIA_ROUTE_PATH,
     stagePath: STAGE_ROUTE_PATH,
+    samplePath: SAMPLE_ROUTE_PATH,
   })
 
   const api = createVideoApiHandlers(core)
@@ -407,6 +410,12 @@ export function apply(ctx: Context, config: Config): void {
       methods: ['POST'],
       requestBody: 'streaming',
       fetch: api.handleStage,
+    })
+    conn.fetch.register({
+      path: api.paths.sample,
+      methods: ['GET', 'HEAD'],
+      requestBody: 'buffered',
+      fetch: api.handleSample,
     })
   })
 

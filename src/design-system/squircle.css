@@ -1,0 +1,26 @@
+/* 连续曲率圆角：当前 Electron 基线使用原生 corner-shape；border-radius 只提供几何尺寸与浏览器降级。 */
+
+@layer utilities {
+  .squircle-3 { border-radius: 3px; corner-shape: squircle; }
+  .squircle-4 { border-radius: 4px; corner-shape: squircle; }
+  .squircle-5 { border-radius: 5px; corner-shape: squircle; }
+  .squircle-6 { border-radius: 6px; corner-shape: squircle; }
+  .squircle-10 { border-radius: 10px; corner-shape: squircle; }
+  .squircle-sm { border-radius: 0.125rem; corner-shape: squircle; }
+  .squircle-md { border-radius: 0.375rem; corner-shape: squircle; }
+  .squircle-lg { border-radius: 0.5rem; corner-shape: squircle; }
+  .squircle-xl { border-radius: 0.75rem; corner-shape: squircle; }
+  .squircle-2xl { border-radius: 1rem; corner-shape: squircle; }
+  .squircle-full { border-radius: 9999px; corner-shape: squircle; }
+  .workbench-content-corner {
+    border-radius: 8px;
+  }
+  :root[data-native-window-corner-profile="large"] .workbench-content-corner {
+    border-radius: 1rem;
+  }
+  .squircle-t-xl {
+    border-top-left-radius: 0.75rem;
+    border-top-right-radius: 0.75rem;
+    corner-shape: squircle;
+  }
+}

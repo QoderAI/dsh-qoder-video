@@ -1,0 +1,69 @@
+/* 背景沿原生 squircle 的内边缘绘制；缩小另一条 superellipse 并不能得到等距内轮廓。 */
+.qoder-inset-surface {
+  --qoder-inset-fill: transparent;
+  border-radius: max(0px, calc(var(--qoder-corner-radius) - var(--qoder-corner-inset)));
+  corner-shape: squircle;
+}
+
+.qoder-inset-surface::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: calc(-1 * var(--qoder-corner-inset));
+  border: var(--qoder-corner-inset) solid transparent;
+  border-radius: var(--qoder-corner-radius);
+  corner-shape: squircle;
+  background: var(--qoder-inset-fill, transparent);
+  background-clip: padding-box;
+  pointer-events: none;
+  transition: background-color 150ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qoder-inset-surface::before { transition: none; }
+}
+
+.qoder-nested-menu {
+  --qoder-corner-radius: 1rem;
+  /* 从外框的外边缘计量，包含 1px 描边与 4px 留白。 */
+  --qoder-corner-inset: 5px;
+  border-radius: var(--qoder-corner-radius);
+  corner-shape: squircle;
+}
+
+.qoder-nested-menu-item {
+  /* 只截住伸出的透明边框，避免扩大列表滚动范围；可见圆角由伪元素绘制。 */
+  isolation: isolate;
+  overflow: clip;
+  border-radius: 0;
+}
+
+.qoder-nested-menu-item[data-selected] {
+  --qoder-inset-fill: var(--color-fill-tertiary);
+}
+
+.qoder-nested-menu-item:is(:hover, :focus, [data-highlighted]):not([data-disabled]) {
+  --qoder-inset-fill: var(--color-fill-secondary);
+}
+
+.qoder-nested-menu-item[data-variant="destructive"]:is(:hover, :focus, [data-highlighted]):not([data-disabled]) {
+  --qoder-inset-fill: var(--color-error-bg);
+}
+
+.qoder-segmented-trigger,
+.qoder-segmented-indicator {
+  --qoder-corner-radius: 0.75rem;
+  --qoder-corner-inset: 2px;
+}
+
+.qoder-segmented-trigger:focus-visible:not([aria-selected="true"]) {
+  --qoder-inset-fill: var(--color-fill-secondary);
+}
+
+.qoder-segmented-indicator {
+  --qoder-inset-fill: var(--color-bg-base);
+}
+
+.qoder-segmented-trigger:focus-visible .qoder-segmented-indicator {
+  --qoder-inset-fill: var(--color-fill-secondary);
+}

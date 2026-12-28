@@ -6,7 +6,7 @@
 
 export const PLUGIN_NAME = 'qoder-video'
 export const PLUGIN_PACKAGE = '@qoder-ai/dsh-qoder-video'
-export const PLUGIN_VERSION = '0.1.2'
+export const PLUGIN_VERSION = '0.2.0'
 export const DEFAULT_ENTRY_ID = 'qoder-video'
 
 export const API_BASE_PATH = '/api/qoder-video'
@@ -14,6 +14,7 @@ export const STUDIO_ROUTE_PATH = `${API_BASE_PATH}/studio`
 export const RPC_ROUTE_PATH = `${API_BASE_PATH}/rpc`
 export const MEDIA_ROUTE_PATH = `${API_BASE_PATH}/media`
 export const STAGE_ROUTE_PATH = `${API_BASE_PATH}/stage`
+export const SAMPLE_ROUTE_PATH = `${API_BASE_PATH}/samples`
 
 export const COMMAND_NAME = 'qoder-video'
 
@@ -31,6 +32,11 @@ export const VIDEO_GEN_MODEL_IDS = [
   'video_happywan',
   'video_wan',
   'video_wan_prime',
+  'video_seedance_25',
+  'video_seedance_25_flash',
+  'video_seedance_20',
+  'video_seedance_20_fast',
+  'video_seedance_20_mini',
   'auto',
 ] as const
 
