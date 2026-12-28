@@ -25,6 +25,39 @@ async function runStudio(t: TestContext, actions: string) {
   const path = join(temp, 'studio.html')
   const html = readFileSync(new URL('../app.html', import.meta.url), 'utf8')
   const fixture = `<script>
+    const origMatchMedia = window.matchMedia?.bind(window)
+    window.matchMedia = query => {
+      if (String(query).includes('prefers-reduced-motion')) {
+        return {
+          matches: true,
+          media: query,
+          onchange: null,
+          addListener() {},
+          removeListener() {},
+          addEventListener() {},
+          removeEventListener() {},
+          dispatchEvent() { return false },
+        }
+      }
+      return origMatchMedia ? origMatchMedia(query) : {
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return false },
+      }
+    }
+    const origRaf = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = cb => document.documentElement?.dataset?.check ? 0 : origRaf(cb)
+    if (window.IntersectionObserver) {
+      const OrigIO = window.IntersectionObserver
+      window.IntersectionObserver = class extends OrigIO {
+        observe(el) { if (el?.tagName !== 'CANVAS') super.observe(el) }
+      }
+    }
     const job = {
       session_id: 'test',
       title: 'Original',
@@ -62,7 +95,7 @@ async function runStudio(t: TestContext, actions: string) {
             models,
             auth: { configured: true },
             stage_url_prefix: '/api/qoder-video/stage?name=',
-            sample_url_prefix: '/api/qoder-video/samples?name=',
+            sample_url_prefix: '',
           }
         : name === 'video_auth' ? { configured: true, same_connection: args.token === 'same' }
         : name === 'video_workbench_load'
@@ -215,25 +248,28 @@ async function runStudio(t: TestContext, actions: string) {
     })
   </script>`
   writeFileSync(path, html.replace('</head>', fixture + '</head>'))
-  const { stdout } = await promisify(execFile)(
+  const { stdout, stderr } = await promisify(execFile)(
     chrome!,
     [
       '--headless',
+      '--disable-gpu',
+      '--force-prefers-reduced-motion',
       ...(process.platform === 'linux'
-        ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+        ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
         : []),
       '--window-size=1440,900',
       '--disable-background-networking',
       '--no-first-run',
       '--disable-extensions',
       '--user-data-dir=' + join(temp, 'profile'),
-      '--virtual-time-budget=5000',
+      '--virtual-time-budget=2400',
       '--dump-dom',
       pathToFileURL(path).href + '?host=dsh&lang=en',
     ],
     { timeout: 30_000, maxBuffer: 4_000_000 },
   )
-  assert.equal(stdout.match(/data-check="([^"]+)"/)?.[1], 'passed')
+  const checkAttr = stdout.match(/data-check="([^"]*)"/)?.[1]
+  assert.equal(checkAttr, 'passed', `Studio check=${String(checkAttr)} stderr=${stderr.slice(0, 300)}`)
 }
 
 test('Studio preserves failed drafts across navigation and same-account sign-in only', options, t =>
