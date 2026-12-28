@@ -101,14 +101,129 @@ export function isStalledDownload(
   return lastAt > 0 && now - lastAt > staleMs
 }
 
+const UNSUPPORTED_ACCELERATE_BUCKETS = new Map()
+const ACCELERATE_NEGATIVE_TTL_MS = 10 * 60_000
+
+export function clearOssAccelerateCache() {
+  UNSUPPORTED_ACCELERATE_BUCKETS.clear()
+}
+
+export function isOssAccelerateEnabled() {
+  const raw = String(process.env.QODER_VIDEO_OSS_ACCELERATE ?? '1').trim().toLowerCase()
+  return raw !== '0' && raw !== 'false' && raw !== 'off' && raw !== 'no'
+}
+
+function isBucketAccelerateUnsupported(bucket) {
+  const key = String(bucket || '').toLowerCase()
+  const exp = UNSUPPORTED_ACCELERATE_BUCKETS.get(key)
+  if (!exp) return false
+  if (exp <= Date.now()) {
+    UNSUPPORTED_ACCELERATE_BUCKETS.delete(key)
+    return false
+  }
+  return true
+}
+
+export function markOssAccelerateUnsupported(bucket, ttlMs = ACCELERATE_NEGATIVE_TTL_MS) {
+  const key = String(bucket || '').toLowerCase()
+  if (!key) return
+  UNSUPPORTED_ACCELERATE_BUCKETS.set(key, Date.now() + Math.max(1000, ttlMs))
+}
+
+export function resolveOssAccelerateCandidate(
+  rawUrl,
+  {
+    isVpc = false,
+    enabled = isOssAccelerateEnabled(),
+    accelerateDomain = String(process.env.QODER_VIDEO_OSS_ACCELERATE_DOMAIN || 'oss-accelerate.aliyuncs.com').trim(),
+  } = {},
+) {
+  const original = String(rawUrl || '')
+  if (!original || !enabled || isVpc || !accelerateDomain) {
+    return { primaryUrl: original, fallbackUrl: '', bucket: '' }
+  }
+  let parsed
+  try {
+    parsed = new URL(original)
+  } catch {
+    return { primaryUrl: original, fallbackUrl: '', bucket: '' }
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { primaryUrl: original, fallbackUrl: '', bucket: '' }
+  }
+  const hostMatch = /^([a-z0-9][a-z0-9-]{1,61}[a-z0-9])\.oss-([a-z0-9-]+)\.aliyuncs\.com$/iu.exec(parsed.hostname)
+  if (!hostMatch) {
+    return { primaryUrl: original, fallbackUrl: '', bucket: '' }
+  }
+  const [, bucket, region] = hostMatch
+  if (
+    /^accelerate(?:-overseas)?$/iu.test(region) ||
+    /(?:^|-)internal$/iu.test(region) ||
+    /(?:^|-)vpc(?:-|$)/iu.test(region)
+  ) {
+    return { primaryUrl: original, fallbackUrl: '', bucket: '' }
+  }
+  // Skip rewriting if OSS V4 signature explicitly binds the Host header.
+  for (const [k, v] of parsed.searchParams.entries()) {
+    const lk = k.toLowerCase()
+    if (
+      (lk === 'x-oss-additional-headers' || lk === 'x-oss-signedheaders') &&
+      /(?:^|[;,])\s*host\s*(?:$|[;,])/iu.test(String(v))
+    ) {
+      return { primaryUrl: original, fallbackUrl: '', bucket: '' }
+    }
+  }
+  if (isBucketAccelerateUnsupported(bucket)) {
+    return { primaryUrl: original, fallbackUrl: '', bucket }
+  }
+  const next = new URL(parsed.toString())
+  next.hostname = `${bucket}.${accelerateDomain}`
+  const rewritten = next.toString()
+  if (rewritten === original) {
+    return { primaryUrl: original, fallbackUrl: '', bucket: '' }
+  }
+  return { primaryUrl: rewritten, fallbackUrl: original, bucket }
+}
+
+export function toAcceleratedOssUrl(rawUrl, options = {}) {
+  return resolveOssAccelerateCandidate(rawUrl, options).primaryUrl
+}
+
+export async function fetchWithOssAccelerate(rawUrl, init = {}, accelOptions = {}) {
+  const fetchImpl = accelOptions.fetchImpl || fetch
+  const { primaryUrl, fallbackUrl, bucket } = resolveOssAccelerateCandidate(rawUrl, accelOptions)
+  if (!fallbackUrl) {
+    return fetchImpl(primaryUrl, init)
+  }
+  let primaryRes
+  let primaryErr
+  try {
+    primaryRes = await fetchImpl(primaryUrl, init)
+  } catch (err) {
+    if (init?.signal?.aborted) throw err
+    primaryErr = err
+  }
+  if (primaryRes && ![400, 403].includes(primaryRes.status)) {
+    return primaryRes
+  }
+  if (primaryRes) {
+    await primaryRes.body?.cancel().catch(() => {})
+  }
+  const fallbackRes = await fetchImpl(fallbackUrl, init)
+  if (fallbackRes.ok || fallbackRes.status === 206 || primaryErr || primaryRes?.status === 400) {
+    markOssAccelerateUnsupported(bucket)
+  }
+  return fallbackRes
+}
+
 // Signed URLs stay inside the host process; automatically refresh once on 401/403 expiry.
-export async function openMedia(getUrl, options, controller, timeoutMs = 15_000) {
+export async function openMedia(getUrl, options, controller, timeoutMs = 15_000, accelOptions = {}) {
   for (let attempt = 0; ; attempt += 1) {
     const timer = setTimeout(() => controller.abort(new Error('Upstream response header timed out')), timeoutMs)
     timer.unref?.()
     try {
       const url = await getUrl(attempt > 0, controller.signal)
-      const res = await fetch(url, { ...options, signal: controller.signal })
+      const res = await fetchWithOssAccelerate(url, { ...options, signal: controller.signal }, accelOptions)
       if (attempt || ![401, 403].includes(res.status)) return res
       await res.body?.cancel().catch(() => {})
     } finally {
@@ -122,7 +237,7 @@ export async function openMedia(getUrl, options, controller, timeoutMs = 15_000)
  * from Qoder Cloud storage with automatic 401/403 presigned-URL refresh and
  * `Accept-Encoding: identity` so byte ranges stay exact.
  */
-export async function proxyMediaFetch(req, getUrl, mime) {
+export async function proxyMediaFetch(req, getUrl, mime, accelOptions = {}) {
   const controller = new AbortController()
   const onReqAbort = () => controller.abort()
   if (req.signal) {
@@ -135,7 +250,7 @@ export async function proxyMediaFetch(req, getUrl, mime) {
   if (rangeHeader) headers.Range = rangeHeader
 
   try {
-    const upstream = await openMedia(getUrl, { method, headers }, controller, 15_000)
+    const upstream = await openMedia(getUrl, { method, headers }, controller, 15_000, accelOptions)
     const out = {
       'Content-Type': mime,
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
@@ -317,6 +432,8 @@ export async function saveMedia(
     signal,
     allowOverwrite = false,
     conflictTag = '',
+    isVpc = false,
+    fetchImpl,
   } = {},
 ) {
   const tmp = `${entry.path}.part.${randomUUID()}`
@@ -345,7 +462,7 @@ export async function saveMedia(
         const offset = etag && existsSync(tmp) ? statSync(tmp).size : 0
         const headers = { 'Accept-Encoding': 'identity' }
         if (offset) Object.assign(headers, { Range: `bytes=${offset}-`, 'If-Range': etag })
-        const res = await openMedia(getUrl, { headers }, controller, headerMs)
+        const res = await openMedia(getUrl, { headers }, controller, headerMs, { isVpc, fetchImpl })
         if (![200, 206].includes(res.status) || !res.body) {
           await res.body?.cancel().catch(() => {})
           if (res.status === 416) etag = null

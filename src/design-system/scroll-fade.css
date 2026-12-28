@@ -1,0 +1,351 @@
+@property --scroll-fade-t-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+@property --scroll-fade-b-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+@property --scroll-fade-l-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+@property --scroll-fade-r-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+@property --scroll-fade-s-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+@property --scroll-fade-e-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+@property --scroll-fade-opacity {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+@layer utilities {
+  .scroll-fade,
+  .scroll-fade-y,
+  .scroll-fade-x,
+  .scroll-fade-t,
+  .scroll-fade-b,
+  .scroll-fade-l,
+  .scroll-fade-r,
+  .scroll-fade-s,
+  .scroll-fade-e {
+    --scroll-fade-size: min(12%, 40px);
+    --scroll-fade-reveal: 96px;
+    --scroll-fade-t-size: var(--scroll-fade-size);
+    --scroll-fade-b-size: var(--scroll-fade-size);
+    --scroll-fade-l-size: var(--scroll-fade-size);
+    --scroll-fade-r-size: var(--scroll-fade-size);
+    --scroll-fade-s-size: var(--scroll-fade-size);
+    --scroll-fade-e-size: var(--scroll-fade-size);
+    --scroll-fade-mask-y: linear-gradient(
+      to bottom,
+      transparent,
+      black calc(var(--scroll-fade-t-size) * var(--scroll-fade-t-progress)),
+      black calc(100% - (var(--scroll-fade-b-size) * var(--scroll-fade-b-progress))),
+      transparent
+    );
+    --scroll-fade-mask-x: linear-gradient(
+      to right,
+      transparent,
+      black calc(var(--scroll-fade-s-size) * var(--scroll-fade-s-progress)),
+      black calc(100% - (var(--scroll-fade-e-size) * var(--scroll-fade-e-progress))),
+      transparent
+    );
+    -webkit-mask-image: var(--scroll-fade-mask, var(--scroll-fade-mask-y));
+    mask-image: var(--scroll-fade-mask, var(--scroll-fade-mask-y));
+    -webkit-mask-size: 100% 100%;
+    mask-size: 100% 100%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+  }
+
+  .scroll-fade,
+  .scroll-fade-y {
+    --scroll-fade-t-progress: 1;
+    --scroll-fade-b-progress: 1;
+    --scroll-fade-mask: var(--scroll-fade-mask-y);
+  }
+
+  .scroll-fade-x {
+    --scroll-fade-s-progress: 1;
+    --scroll-fade-e-progress: 1;
+    --scroll-fade-mask: var(--scroll-fade-mask-x);
+  }
+
+  .scroll-fade-x:dir(rtl) {
+    --scroll-fade-mask-x: linear-gradient(
+      to left,
+      transparent,
+      black calc(var(--scroll-fade-s-size) * var(--scroll-fade-s-progress)),
+      black calc(100% - (var(--scroll-fade-e-size) * var(--scroll-fade-e-progress))),
+      transparent
+    );
+  }
+
+  .scroll-fade-t {
+    --scroll-fade-t-progress: 1;
+    --scroll-fade-mask: linear-gradient(
+      to bottom,
+      transparent,
+      black calc(var(--scroll-fade-t-size) * var(--scroll-fade-t-progress))
+    );
+  }
+
+  .scroll-fade-b {
+    --scroll-fade-b-progress: 1;
+    --scroll-fade-mask: linear-gradient(
+      to top,
+      transparent,
+      black calc(var(--scroll-fade-b-size) * var(--scroll-fade-b-progress))
+    );
+  }
+
+  .scroll-fade-l {
+    --scroll-fade-l-progress: 1;
+    --scroll-fade-mask: linear-gradient(
+      to right,
+      transparent,
+      black calc(var(--scroll-fade-l-size) * var(--scroll-fade-l-progress))
+    );
+  }
+
+  .scroll-fade-r {
+    --scroll-fade-r-progress: 1;
+    --scroll-fade-mask: linear-gradient(
+      to left,
+      transparent,
+      black calc(var(--scroll-fade-r-size) * var(--scroll-fade-r-progress))
+    );
+  }
+
+  .scroll-fade-s {
+    --scroll-fade-s-progress: 1;
+    --scroll-fade-mask: linear-gradient(
+      to right,
+      transparent,
+      black calc(var(--scroll-fade-s-size) * var(--scroll-fade-s-progress))
+    );
+  }
+
+  .scroll-fade-e {
+    --scroll-fade-e-progress: 1;
+    --scroll-fade-mask: linear-gradient(
+      to left,
+      transparent,
+      black calc(var(--scroll-fade-e-size) * var(--scroll-fade-e-progress))
+    );
+  }
+
+  .scroll-fade-s:dir(rtl),
+  :dir(rtl) .scroll-fade-s {
+    --scroll-fade-mask: linear-gradient(
+      to left,
+      transparent,
+      black calc(var(--scroll-fade-s-size) * var(--scroll-fade-s-progress))
+    );
+  }
+
+  .scroll-fade-e:dir(rtl),
+  :dir(rtl) .scroll-fade-e {
+    --scroll-fade-mask: linear-gradient(
+      to right,
+      transparent,
+      black calc(var(--scroll-fade-e-size) * var(--scroll-fade-e-progress))
+    );
+  }
+
+  .scroll-fade-none {
+    --scroll-fade-mask: none;
+  }
+}
+
+@supports (animation-timeline: scroll(self y)) {
+  @layer utilities {
+    .scroll-fade,
+    .scroll-fade-y {
+      --scroll-fade-t-progress: 0;
+      --scroll-fade-b-progress: 1;
+      animation:
+        scroll-fade-y-start linear both,
+        scroll-fade-y-end linear both;
+      animation-timeline: scroll(self y), scroll(self y);
+      animation-range:
+        0 var(--scroll-fade-reveal),
+        calc(100% - var(--scroll-fade-reveal)) 100%;
+    }
+
+    .scroll-fade-x {
+      --scroll-fade-s-progress: 0;
+      --scroll-fade-e-progress: 1;
+      animation:
+        scroll-fade-inline-start linear both,
+        scroll-fade-inline-end linear both;
+      animation-timeline: scroll(self inline), scroll(self inline);
+      animation-range:
+        0 var(--scroll-fade-reveal),
+        calc(100% - var(--scroll-fade-reveal)) 100%;
+    }
+
+    .scroll-fade-t {
+      --scroll-fade-t-progress: 0;
+      animation: scroll-fade-y-start linear both;
+      animation-timeline: scroll(self y);
+      animation-range: 0 var(--scroll-fade-reveal);
+    }
+
+    .scroll-fade-b {
+      --scroll-fade-b-progress: 1;
+      animation: scroll-fade-y-end linear both;
+      animation-timeline: scroll(self y);
+      animation-range: calc(100% - var(--scroll-fade-reveal)) 100%;
+    }
+
+    .scroll-fade-l {
+      --scroll-fade-l-progress: 0;
+      animation: scroll-fade-x-start linear both;
+      animation-timeline: scroll(self x);
+      animation-range: 0 var(--scroll-fade-reveal);
+    }
+
+    .scroll-fade-r {
+      --scroll-fade-r-progress: 1;
+      animation: scroll-fade-x-end linear both;
+      animation-timeline: scroll(self x);
+      animation-range: calc(100% - var(--scroll-fade-reveal)) 100%;
+    }
+
+    .scroll-fade-s {
+      --scroll-fade-s-progress: 0;
+      animation: scroll-fade-inline-start linear both;
+      animation-timeline: scroll(self inline);
+      animation-range: 0 var(--scroll-fade-reveal);
+    }
+
+    .scroll-fade-e {
+      --scroll-fade-e-progress: 1;
+      animation: scroll-fade-inline-end linear both;
+      animation-timeline: scroll(self inline);
+      animation-range: calc(100% - var(--scroll-fade-reveal)) 100%;
+    }
+
+    .scroll-fade-none {
+      animation: none;
+    }
+  }
+}
+
+@utility scroll-fade-* {
+  --scroll-fade-size: --spacing(--value(integer));
+  --scroll-fade-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-t-* {
+  --scroll-fade-t-size: --spacing(--value(integer));
+  --scroll-fade-t-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-b-* {
+  --scroll-fade-b-size: --spacing(--value(integer));
+  --scroll-fade-b-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-l-* {
+  --scroll-fade-l-size: --spacing(--value(integer));
+  --scroll-fade-l-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-r-* {
+  --scroll-fade-r-size: --spacing(--value(integer));
+  --scroll-fade-r-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-s-* {
+  --scroll-fade-s-size: --spacing(--value(integer));
+  --scroll-fade-s-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-e-* {
+  --scroll-fade-e-size: --spacing(--value(integer));
+  --scroll-fade-e-size: --value([length], [percentage]);
+}
+
+@keyframes scroll-fade-y-start {
+  from {
+    --scroll-fade-t-progress: 0;
+  }
+
+  to {
+    --scroll-fade-t-progress: 1;
+  }
+}
+
+@keyframes scroll-fade-y-end {
+  from {
+    --scroll-fade-b-progress: 1;
+  }
+
+  to {
+    --scroll-fade-b-progress: 0;
+  }
+}
+
+@keyframes scroll-fade-x-start {
+  from {
+    --scroll-fade-l-progress: 0;
+  }
+
+  to {
+    --scroll-fade-l-progress: 1;
+  }
+}
+
+@keyframes scroll-fade-x-end {
+  from {
+    --scroll-fade-r-progress: 1;
+  }
+
+  to {
+    --scroll-fade-r-progress: 0;
+  }
+}
+
+@keyframes scroll-fade-inline-start {
+  from {
+    --scroll-fade-s-progress: 0;
+  }
+
+  to {
+    --scroll-fade-s-progress: 1;
+  }
+}
+
+@keyframes scroll-fade-inline-end {
+  from {
+    --scroll-fade-e-progress: 1;
+  }
+
+  to {
+    --scroll-fade-e-progress: 0;
+  }
+}

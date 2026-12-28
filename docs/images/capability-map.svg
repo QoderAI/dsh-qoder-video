@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 472" width="100%" height="100%" role="img" aria-labelledby="cap-title cap-desc" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+  <title id="cap-title">能力全景地图：dsh-qoder-video 四维创作入口与 DSH 宿主协同</title>
+  <desc id="cap-desc">对比展示插件新增的 9 档云端视频生成模型与 React 19 Video Studio 工作台能力、四维创作入口共享状态引擎，以及与 DeepSeek Harness 原生本地编码和企业专有云环境的零污染协同机制。</desc>
+
+  <defs>
+    <g id="cap-icon-film" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="-15" y="-11" width="30" height="22" rx="3"/>
+      <line x1="-9" y1="-11" x2="-9" y2="11"/>
+      <line x1="9" y1="-11" x2="9" y2="11"/>
+      <polygon points="-3,-4 -3,4 4,0"/>
+    </g>
+
+    <g id="cap-icon-tree">
+      <rect x="-8" y="-14" width="16" height="7" rx="1.5" stroke-width="1.5" fill="none"/>
+      <line x1="0" y1="-7" x2="0" y2="-1" stroke-width="1.5"/>
+      <line x1="-12" y1="-1" x2="12" y2="-1" stroke-width="1.5"/>
+      <line x1="-12" y1="-1" x2="-12" y2="4" stroke-width="1.5"/>
+      <line x1="0" y1="-1" x2="0" y2="4" stroke-width="1.5"/>
+      <line x1="12" y1="-1" x2="12" y2="4" stroke-width="1.5"/>
+      <rect x="-16" y="4" width="8" height="7" rx="1.2" stroke-width="1.5" fill="none"/>
+      <rect x="-4" y="4" width="8" height="7" rx="1.2" stroke-width="1.5" fill="none"/>
+      <rect x="8" y="4" width="8" height="7" rx="1.2" stroke-width="1.5" fill="none"/>
+    </g>
+
+    <g id="cap-icon-server" stroke-width="1.4" fill="none" stroke-linejoin="round">
+      <polygon points="-18,-6 -10,-14 18,-14 10,-6"/>
+      <rect x="-18" y="-6" width="28" height="10"/>
+      <polyline points="10,-6 18,-14 18,-4 10,4"/>
+      <line x1="-13" y1="-1" x2="-4" y2="-1"/>
+      <rect x="-18" y="4" width="28" height="10"/>
+      <polyline points="10,4 18,-4 18,6 10,14"/>
+      <line x1="-13" y1="9" x2="-4" y2="9"/>
+    </g>
+
+    <clipPath id="cap-clip-g1"><rect x="44" y="64" width="308" height="124" rx="8"/></clipPath>
+    <clipPath id="cap-clip-g2"><rect x="372" y="64" width="308" height="124" rx="8"/></clipPath>
+    <clipPath id="cap-clip-b1"><rect x="744" y="64" width="332" height="57" rx="8"/></clipPath>
+  </defs>
+
+  <!-- Pure White Canvas -->
+  <rect width="1120" height="472" fill="#FFFFFF"/>
+
+  <!-- ==================== TOP LEFT: CLOUD VIDEO & STUDIO GAINS ==================== -->
+  <rect x="20" y="20" width="684" height="188" rx="14" fill="none" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="5,5"/>
+  <text x="44" y="48" font-size="16" font-weight="600" fill="#1F2937">Qoder Video 云端导演与视觉工作台增益</text>
+  <text x="680" y="48" font-size="13.5" fill="#6B7280" text-anchor="end">v0.2.0 全量对齐 qoder-video-plugin 体验</text>
+
+  <!-- Gain Card 1 -->
+  <g clip-path="url(#cap-clip-g1)">
+    <rect x="44" y="64" width="308" height="124" rx="8" fill="#FDF6EE"/>
+    <rect x="44" y="64" width="308" height="3.5" fill="#D98A4E"/>
+  </g>
+  <use href="#cap-icon-tree" x="198" y="96" stroke="#D98A4E"/>
+  <text x="198" y="132" font-size="15.5" font-weight="600" fill="#1F2937" text-anchor="middle">9 档视频模型与锁拍换主体</text>
+  <text x="198" y="154" font-size="12.8" fill="#6B7280" text-anchor="middle">HappyWan-Prime · Seedance 2.5 &amp; 2.0</text>
+  <text x="198" y="173" font-size="12.8" fill="#6B7280" text-anchor="middle">Wan 3.0 · 原片锁拍不锁骨 + BGM 复用</text>
+
+  <!-- Gain Card 2 -->
+  <g clip-path="url(#cap-clip-g2)">
+    <rect x="372" y="64" width="308" height="124" rx="8" fill="#FDF6EE"/>
+    <rect x="372" y="64" width="308" height="3.5" fill="#D98A4E"/>
+  </g>
+  <use href="#cap-icon-film" x="526" y="96" stroke="#D98A4E"/>
+  <text x="526" y="132" font-size="15.5" font-weight="600" fill="#1F2937" text-anchor="middle">React 19 独立创作台与帧级精修</text>
+  <text x="526" y="154" font-size="12.8" fill="#6B7280" text-anchor="middle">UserQuestion 多维规格防呆 · 乐观秒开</text>
+  <text x="526" y="173" font-size="12.8" fill="#6B7280" text-anchor="middle">双栏影院舞台 · 全量无截断工序 · 四轨精修</text>
+
+  <!-- ==================== TOP RIGHT: UNIFIED STATE & ZERO POLLUTION ==================== -->
+  <rect x="724" y="20" width="376" height="188" rx="14" fill="none" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="5,5"/>
+  <text x="744" y="48" font-size="16" font-weight="600" fill="#1F2937">四入口互通与零污染挂载</text>
+  <text x="1076" y="48" font-size="13.5" fill="#6B7280" text-anchor="end">即插即用</text>
+
+  <!-- Unified State Strip -->
+  <g clip-path="url(#cap-clip-b1)">
+    <rect x="744" y="64" width="332" height="57" rx="8" fill="#F2F7FD"/>
+    <rect x="744" y="64" width="332" height="3.5" fill="#3B71CA"/>
+  </g>
+  <text x="910" y="88" font-size="14.5" font-weight="600" fill="#1F2937" text-anchor="middle">四维入口共享同一状态账本</text>
+  <text x="910" y="108" font-size="12.5" fill="#6B7280" text-anchor="middle">Studio 创建 ⇄ 主会话 Steer ⇄ CLI 下载互通</text>
+
+  <!-- Non-Invasive Coexistence Strip -->
+  <rect x="744" y="131" width="332" height="57" rx="8" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.3"/>
+  <text x="910" y="155" font-size="14.5" font-weight="600" fill="#1F2937" text-anchor="middle">与任意 DSH 模型插件同 Profile 并存</text>
+  <text x="910" y="175" font-size="12.5" fill="#0F766E" text-anchor="middle">不覆盖 ctx.llm 与 AgentLoop · 零运行时外部依赖</text>
+
+  <!-- ==================== BOTTOM: DSH HOST SYNERGY & GOVERNANCE ==================== -->
+  <rect x="20" y="228" width="1080" height="224" rx="14" fill="none" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="5,5"/>
+
+  <rect x="44" y="248" width="1032" height="184" rx="10" fill="#FFFFFF" stroke="#3B71CA" stroke-width="1.5"/>
+  <text x="66" y="276" font-size="16" font-weight="600" fill="#1F2937">与 DeepSeek Harness 本机工作区及企业安全边界深度协同</text>
+  <text x="1054" y="276" font-size="13.5" fill="#6B7280" text-anchor="end">Web 工作台 · macOS / Windows 桌面客户端 · CLI 全端一致</text>
+
+  <!-- Quota & Security Banner -->
+  <rect x="64" y="290" width="992" height="28" rx="4" fill="#F3F4F6"/>
+  <text x="560" y="309" font-size="13.2" font-weight="500" fill="#374151" text-anchor="middle">单素材流式直传 ≤ 500 MiB（单次 ≤ 24 个） · Skill 包 ≤ 50 MiB（≤ 20 个） · SHA-256 秒传缓存按账号指纹隔离</text>
+
+  <!-- 3 Columns -->
+  <use href="#cap-icon-server" x="220" y="346" stroke="#3B71CA"/>
+  <text x="220" y="379" font-size="15.5" font-weight="600" fill="#1F2937" text-anchor="middle">本地代码 → 产品演示片闭环</text>
+  <text x="220" y="400" font-size="12.8" fill="#6B7280" text-anchor="middle">基于 session workingDirectory 解析素材</text>
+  <text x="220" y="418" font-size="12.8" fill="#6B7280" text-anchor="middle">内置 video-shotcraft 复刻真实 UI 动效</text>
+
+  <use href="#cap-icon-tree" x="560" y="348" stroke="#3B71CA"/>
+  <text x="560" y="379" font-size="15.5" font-weight="600" fill="#1F2937" text-anchor="middle">会话附件与后台预上传加速</text>
+  <text x="560" y="400" font-size="12.8" fill="#6B7280" text-anchor="middle">ctx.attachments.readImage 免落盘直传</text>
+  <text x="560" y="418" font-size="12.8" fill="#6B7280" text-anchor="middle">选入素材后台预传 + oss-accelerate 全球加速</text>
+
+  <use href="#cap-icon-server" x="900" y="346" stroke="#3B71CA"/>
+  <text x="900" y="379" font-size="15.5" font-weight="600" fill="#1F2937" text-anchor="middle">多区域与专有云（CN VPC）治理</text>
+  <text x="900" y="400" font-size="12.8" fill="#6B7280" text-anchor="middle">Global / CN SaaS / CN VPC 分域状态隔离</text>
+  <text x="900" y="418" font-size="12.8" fill="#6B7280" text-anchor="middle">VPC 强制禁用公网样片与公网 OSS 域名改写</text>
+</svg>

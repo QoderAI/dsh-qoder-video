@@ -1,0 +1,201 @@
+/* 配置型沿用 Playground 的层次与虚线；底部全选与主操作并排。 */
+.qoder-user-question-form {
+  container: userQuestionForm / inline-size;
+  overflow: hidden;
+  border: 1px solid var(--color-border-tertiary);
+  border-radius: 28px;
+  corner-shape: squircle;
+  background: var(--color-fill-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+}
+.qoder-user-question-form > header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 12px 20px;
+}
+.qoder-user-question-form h3 {
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+.qoder-user-question-form > header > p {
+  display: flex;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+}
+.qoder-user-question-form-body {
+  overflow: hidden;
+  border-radius: 24px;
+  corner-shape: squircle;
+  background: var(--color-bg-base);
+  padding-bottom: 12px;
+}
+.qoder-user-question-form-list {
+  display: flex;
+  flex-direction: column;
+}
+.qoder-user-question-form-row {
+  padding-inline: 20px;
+}
+.qoder-user-question-form-row-content {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-height: 48px;
+  padding: 8px 0;
+}
+.qoder-user-question-form-row-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.qoder-user-question-form-row + .qoder-user-question-form-row > .qoder-user-question-form-row-content {
+  border-top: 1px dashed var(--color-border-tertiary);
+}
+.qoder-user-question-form-row:is(:hover, :has(:focus-visible)) {
+  background: var(--color-fill-quaternary);
+}
+.qoder-user-question-form-choice {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: min(50%, 5em);
+}
+.qoder-user-question-form-choice > label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 12px;
+  cursor: pointer;
+  font-weight: 500;
+}
+.qoder-user-question-form-choice > label:only-child {
+  flex: 1;
+}
+.qoder-user-question-form-row .qoder-user-question-form-label-help::after {
+  color: var(--color-text-quaternary);
+  height: 1px;
+  background-size: 2.5px 100%;
+  transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .qoder-user-question-form-row .qoder-user-question-form-label-help::after {
+    clip-path: inset(0 100% 0 0);
+    transition-property: opacity, color, clip-path;
+    /* 离开时先淡出，再复位裁切；下一次移入从序号左侧开始。 */
+    transition-duration: 100ms, 150ms, 0s;
+    transition-delay: 0s, 0s, 100ms;
+  }
+  .qoder-user-question-form-row:hover .qoder-user-question-form-label-help::after {
+    clip-path: inset(0);
+    transition:
+      opacity 60ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      clip-path 180ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+    /* 快速掠过时只显示行背景，停留后再显现并展开虚线。 */
+    transition-delay: 80ms, 0s, 80ms;
+  }
+  .qoder-user-question-form-row:has(:focus-visible) .qoder-user-question-form-label-help::after {
+    clip-path: inset(0);
+    transition: none;
+  }
+}
+.qoder-user-question-form-row:is(:hover, :has(:focus-visible)) .qoder-user-question-form-label-help::after {
+  opacity: 1;
+}
+.qoder-user-question-form-row .qoder-user-question-form-label-help:is(:hover, :has(> :focus-visible))::after {
+  color: var(--color-text-tertiary);
+}
+.qoder-user-question-form-label-help > :focus-visible {
+  outline: none;
+}
+.qoder-user-question-form-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.qoder-user-question-form-hint {
+  margin: 0 20px;
+  padding: 8px 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+}
+.qoder-user-question-form-body > footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-inline: 20px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--color-border-tertiary);
+}
+.qoder-user-question-form-submit {
+  flex-shrink: 0;
+}
+
+.qoder-user-question-form-select-all {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 16px;
+  flex: 1;
+  min-height: 32px;
+  cursor: pointer;
+  color: var(--color-text-secondary);
+}
+.qoder-user-question-form-select-all > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.qoder-user-question-form-description {
+  display: flex;
+  margin-inline-start: 28px;
+}
+.qoder-user-question-form-description, .qoder-user-question-form-status, .qoder-user-question-form-details {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.qoder-user-question-form-status, .qoder-user-question-form-details {
+  margin: 0;
+  padding: 0 0 8px 28px;
+}
+.qoder-user-question-form-details > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.qoder-user-question-form-details > summary:focus-visible {
+  outline: none;
+  background: var(--color-fill-quaternary);
+}
+.qoder-user-question-form-details > p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
+@container userQuestionForm (max-width: 340px) {
+  .qoder-user-question-form-body > footer {
+    flex-wrap: wrap;
+  }
+}
+@container userQuestionForm (max-width: 300px) {
+  .qoder-user-question-form-count {
+    display: none;
+  }
+}

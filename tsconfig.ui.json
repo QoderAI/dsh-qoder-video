@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "baseUrl": ".",
+    "paths": {
+      "@ali/qoder-icon": ["./src/qoder-icon/index.tsx"],
+      "@qoder-space/design-system": ["./src/design-system/index.ts"],
+      "@qoder-space/design-system/*": ["./src/design-system/*"],
+      "@qoder-space/editor-core": ["./src/editor-core/index.ts"],
+      "@qoder-space/editor-core/react": ["./src/editor-core/react/index.ts"],
+      "@qoder-space/editor-core/*": ["./src/editor-core/*"]
+    }
+  },
+  "include": [
+    "src/ui/**/*",
+    "src/design-system/**/*",
+    "src/editor-core/**/*",
+    "src/qoder-icon/**/*"
+  ]
+}

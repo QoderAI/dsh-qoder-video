@@ -1,0 +1,43 @@
+@import "tailwindcss";
+@import "../design-system/tokens.css";
+@import "../design-system/squircle.css";
+@import "../design-system/scroll-fade.css";
+@import "../design-system/insetSurface.css";
+@import "./videoStudio.css";
+
+@source "../design-system";
+@source "../editor-core";
+@source "./";
+
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  color: var(--color-text);
+  background: var(--color-bg-layout);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+*:focus-visible {
+  --tw-ring-shadow: 0 0 #0000 !important;
+  --tw-ring-offset-shadow: 0 0 #0000 !important;
+  --tw-inset-ring-shadow: 0 0 #0000 !important;
+  outline: none !important;
+}
+
+::selection {
+  color: var(--color-text-on-primary);
+  background: var(--color-primary);
+}

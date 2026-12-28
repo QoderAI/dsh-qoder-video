@@ -31,6 +31,11 @@ import {
 } from '@deepseek-ai/dsh-tools'
 import * as plugin from '../src/index.ts'
 import {
+  clearOssAccelerateCache,
+  fetchWithOssAccelerate,
+  resolveOssAccelerateCandidate,
+} from '../src/media-transfer.ts'
+import {
   deriveCnVpcApiHost,
   deriveCnVpcOpenapiHost,
   detectVpcConfig,
@@ -644,7 +649,8 @@ describe('Director selection across Studio RPC, DSH tools and slash commands', (
       assert.equal(session.postedBodies.length, 1)
       const retry = await rpc('video_revise', { ...draft, model: 'ultimate' })
       assert.equal(retry.structuredContent.ok, true)
-      assert.equal(gateway.files.size - files, 1)
+      assert.equal(gateway.files.size - files, mode === 'steer' ? 1 : 0)
+      assert.equal(gateway.files.size, 1)
       assert.equal(mounts, 1)
       assert.equal(session.resources.length, 1)
       assert.match(JSON.stringify(session.postedBodies[1]), /\/data\/inputs\/icon\.svg/)
@@ -1575,5 +1581,242 @@ describe('dsh-qoder-video End-to-End Cloud Video Orchestration (Mock Qoder Cloud
     } finally {
       await interactiveHarness.stop()
     }
+  })
+
+  it('supports v0.7.7 capabilities: Seedance models, source-video subject edits, sample streaming, OSS accelerate, SHA-256 preupload cache, uncapped transcripts, and unread state', async () => {
+    // 1. Seedance 2.5 / 2.0 schema validation + agent toolset + brief
+    const createDef = harness.tools.registered.get('video_create')!
+    for (const modelId of [
+      'video_seedance_25',
+      'video_seedance_25_flash',
+      'video_seedance_20',
+      'video_seedance_20_fast',
+      'video_seedance_20_mini',
+    ]) {
+      validateJsonSchemaValue(createDef.parameters, { prompt: 'Test Seedance', video_model: modelId })
+    }
+
+    const seedanceJob = await harness.execTool('video_create', {
+      prompt: '一镜到底跟拍机甲滑板少年穿过霓虹雨夜街巷',
+      video_model: 'video_seedance_25',
+    })
+    const seedanceSess = gateway.sessions.get(seedanceJob.sessionId)!
+    assert.match(JSON.stringify(seedanceSess.agentPatch?.tools), /video_seedance_25/)
+    const continuousBrief = String((seedanceSess.postedBodies[0]?.events as any)?.[0]?.content?.[0]?.text ?? '')
+    assert.match(continuousBrief, /单镜连贯 \/ 一镜到底/u)
+    assert.match(continuousBrief, /Seedance 模型约束（当前模型：video_seedance_25）/u)
+    assert.doesNotMatch(continuousBrief, /分镜并行生成/u)
+
+    // 2. Source-video subject edit prompt ("锁拍不锁骨" + original audio reuse + omit 15s default duration)
+    // and sample asset materialization (`sample:<file>:<mountName>`)
+    const sampleMp4 = join(tmpRoot, 'source-cat.mp4')
+    writeFileSync(sampleMp4, Buffer.from('00000018667479706d703432_SOURCE_CAT', 'utf8'))
+    const sourceEditJob = await harness.execTool('video_create', {
+      prompt: '把原视频里的猫咪替换成图1中的潮玩角色，保留原片影棚布光、推拉俯拍运镜与配乐卡点',
+      assets: [sampleMp4, 'sample:shoe-reference.webp:图1'],
+      video_model: 'video_happywan_prime',
+    })
+    const sourceEditSess = gateway.sessions.get(sourceEditJob.sessionId)!
+    const sourceEditBrief = String((sourceEditSess.postedBodies[0]?.events as any)?.[0]?.content?.[0]?.text ?? '')
+    assert.match(sourceEditBrief, /锁拍不锁骨/u)
+    assert.match(sourceEditBrief, /-map 0:v:0 -map 1:a:0/u)
+    assert.doesNotMatch(sourceEditBrief, /目标成片总时长：约 15 秒/u)
+    assert.ok(
+      sourceEditSess.resources.some((r: any) => String(r.mount_path || '').endsWith('/图1.webp')),
+      'Bundled sample asset should materialize and mount under custom alias 图1.webp',
+    )
+
+    // 3. `/api/qoder-video/samples` HTTP 206 Range streaming + traversal block + VPC fail-closed block
+    const sampleRoute = harness.connection.routes.get('/api/qoder-video/samples')!
+    assert.ok(sampleRoute, '/api/qoder-video/samples route must be registered')
+    const rangeSampleRes = await sampleRoute.fetch(
+      new Request('http://localhost/api/qoder-video/samples?name=cat-cover.webp', {
+        method: 'GET',
+        headers: { Range: 'bytes=0-11' },
+      }),
+    )
+    assert.equal(rangeSampleRes.status, 206)
+    assert.equal(rangeSampleRes.headers.get('content-type'), 'image/webp')
+    const rangeBytes = new Uint8Array(await rangeSampleRes.arrayBuffer())
+    assert.equal(rangeBytes.byteLength, 12)
+    assert.equal(Buffer.from(rangeBytes.slice(0, 4)).toString('ascii'), 'RIFF')
+
+    const traversalSampleRes = await sampleRoute.fetch(
+      new Request('http://localhost/api/qoder-video/samples?name=../package.json', { method: 'GET' }),
+    )
+    assert.equal(traversalSampleRes.status, 404)
+
+    const vpcSampleHarness = await bootHarness(
+      {
+        homeDir: join(tmpRoot, 'vpc-sample-home'),
+        pluginRoot: REPO_ROOT,
+      },
+      {
+        QODER_PAT: 'pt-strict-vpc-token',
+        VPC_ENDPOINT: 'https://acme-corp.vpc.qoder.com.cn',
+      },
+    )
+    try {
+      const vpcSampleRoute = vpcSampleHarness.connection.routes.get('/api/qoder-video/samples')!
+      const vpcSampleRes = await vpcSampleRoute.fetch(
+        new Request('http://localhost/api/qoder-video/samples?name=cat.mp4', { method: 'GET' }),
+      )
+      assert.equal(vpcSampleRes.status, 404, 'VPC environments must disable remote public OSS sample proxy fail-closed')
+    } finally {
+      await vpcSampleHarness.stop()
+    }
+
+    // 4. Alibaba Cloud OSS Global Accelerate rewriting & negative-cache fallback
+    clearOssAccelerateCache()
+    const regionalUrl = 'https://qoder-video-prod.oss-cn-beijing.aliyuncs.com/out/clip.mp4?Expires=1999999999&Signature=abc'
+    const cand = resolveOssAccelerateCandidate(regionalUrl, { isVpc: false, enabled: true })
+    assert.equal(cand.bucket, 'qoder-video-prod')
+    assert.match(cand.primaryUrl, /^https:\/\/qoder-video-prod\.oss-accelerate\.aliyuncs\.com\/out\/clip\.mp4\?/)
+    assert.equal(cand.fallbackUrl, regionalUrl)
+
+    assert.equal(
+      resolveOssAccelerateCandidate(regionalUrl, { isVpc: true, enabled: true }).fallbackUrl,
+      '',
+      'VPC mode must never rewrite OSS URLs to public oss-accelerate',
+    )
+    const v4HostSigned =
+      'https://qoder-video-prod.oss-cn-beijing.aliyuncs.com/out/clip.mp4?x-oss-additional-headers=host&x-oss-signature=xyz'
+    assert.equal(
+      resolveOssAccelerateCandidate(v4HostSigned, { isVpc: false, enabled: true }).fallbackUrl,
+      '',
+      'OSS V4 Host-signed URLs must not rewrite hostname',
+    )
+
+    const attemptedHosts: string[] = []
+    const fallbackRes = await fetchWithOssAccelerate(
+      regionalUrl,
+      {},
+      {
+        isVpc: false,
+        enabled: true,
+        fetchImpl: async (u: string) => {
+          const host = new URL(u).hostname
+          attemptedHosts.push(host)
+          if (host.includes('oss-accelerate')) return new Response('AccelerateNotEnabled', { status: 400 })
+          return new Response('OK_REGIONAL', { status: 200 })
+        },
+      },
+    )
+    assert.equal(fallbackRes.status, 200)
+    assert.deepEqual(attemptedHosts, [
+      'qoder-video-prod.oss-accelerate.aliyuncs.com',
+      'qoder-video-prod.oss-cn-beijing.aliyuncs.com',
+    ])
+    assert.equal(
+      resolveOssAccelerateCandidate(regionalUrl, { isVpc: false, enabled: true }).fallbackUrl,
+      '',
+      '400 failure should negative-cache unsupported accelerate bucket',
+    )
+    clearOssAccelerateCache()
+
+    // 5. `video_preupload_assets` SHA-256 `file_id` cache reuse + stale `file_id` eviction recovery
+    const preuploadAssetPath = join(tmpRoot, 'cached-hero.png')
+    writeFileSync(preuploadAssetPath, Buffer.from('89504e470d0a1a0a_UNIQUE_PREUPLOAD_PNG_PAYLOAD', 'utf8'))
+    const filesBeforePreupload = gateway.files.size
+    const rpcRoute = harness.connection.routes.get('/api/qoder-video/rpc')!
+    const preRes = await rpcRoute.fetch(
+      new Request('http://localhost/api/qoder-video/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'video_preupload_assets',
+          arguments: { assets: [preuploadAssetPath] },
+        }),
+      }),
+    )
+    const preVal = ((await preRes.json()) as any).structuredContent.value
+    assert.equal(preVal.preuploaded, 1)
+    assert.equal(gateway.files.size, filesBeforePreupload + 1)
+
+    // Subsequent `video_create` with the same file bytes reuses cached `file_id` with 0 new `/files` uploads
+    const cachedCreate = await harness.execTool('video_create', {
+      prompt: 'Use preuploaded PNG without re-uploading bytes',
+      assets: [preuploadAssetPath],
+    })
+    assert.equal(gateway.files.size, filesBeforePreupload + 1, 'SHA-256 cache must skip duplicate /files upload')
+    assert.equal(gateway.sessions.get(cachedCreate.sessionId)!.resources.length, 1)
+
+    // If the cached `file_id` expires on the gateway, `createOrResumeDraft` evicts it and re-uploads cleanly
+    let rejectedStaleOnce = false
+    gateway.intercept = (method, path) => {
+      if (!rejectedStaleOnce && method === 'POST' && path.endsWith('/sessions')) {
+        rejectedStaleOnce = true
+        return { status: 400, body: { error: { message: 'file_id not found or expired' } } }
+      }
+    }
+    try {
+      const recoveredStale = await harness.execTool('video_create', {
+        prompt: 'Recover automatically when cached file_id expires remotely',
+        assets: [preuploadAssetPath],
+      })
+      assert.equal(rejectedStaleOnce, true)
+      assert.equal(gateway.files.size, filesBeforePreupload + 2, 'Expired file_id must be evicted and re-uploaded once')
+      assert.equal(gateway.sessions.get(recoveredStale.sessionId)!.resources.length, 1)
+    } finally {
+      gateway.intercept = undefined
+    }
+
+    // 6. Uncapped transcript (> 140 events preserved without 120-item truncation) + `unread` / `mark_read` lifecycle
+    const longSessId = cachedCreate.sessionId
+    const longSess = gateway.sessions.get(longSessId)!
+    for (let i = 0; i < 135; i += 1) {
+      const tid = `tu_bulk_${i}`
+      longSess.events.push(
+        {
+          id: `ev_tu_${i}`,
+          type: 'agent.tool_use',
+          tool_use_id: tid,
+          name: 'Bash',
+          input: { command: `echo shot_${i}` },
+          processed_at: new Date(Date.now() + i * 10).toISOString(),
+        },
+        {
+          id: `ev_tr_${i}`,
+          type: 'agent.tool_result',
+          tool_use_id: tid,
+          is_error: false,
+          content: [{ type: 'text', text: `ok_${i}` }],
+          processed_at: new Date(Date.now() + i * 10 + 5).toISOString(),
+        },
+      )
+    }
+    gateway.completeSessionWithDeliverables(longSessId)
+
+    // Background poll (`mark_read: false`) transitions `running -> done` and sets `unread: true`
+    const bgStatusRes = await rpcRoute.fetch(
+      new Request('http://localhost/api/qoder-video/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'video_status',
+          arguments: { session_id: longSessId, mark_read: false },
+        }),
+      }),
+    )
+    const bgJob = ((await bgStatusRes.json()) as any).structuredContent.value
+    assert.equal(bgJob.status, 'done')
+    assert.equal(bgJob.unread, true, 'Background completion must mark job unread')
+    assert.ok(!bgJob.transcript_compacted)
+    assert.ok(bgJob.transcript.length >= 130, `Transcript must not truncate at 120 items (got ${bgJob.transcript.length})`)
+
+    // Foreground poll (`mark_read: true`, `prefer_cache: true`) clears `unread` and preserves full transcript
+    const fgStatusRes = await rpcRoute.fetch(
+      new Request('http://localhost/api/qoder-video/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'video_status',
+          arguments: { session_id: longSessId, prefer_cache: true, mark_read: true },
+        }),
+      }),
+    )
+    const fgJob = ((await fgStatusRes.json()) as any).structuredContent.value
+    assert.equal(fgJob.unread, false, 'mark_read:true must clear unread state')
+    assert.equal(fgJob.transcript.length, bgJob.transcript.length)
   })
 })

@@ -1086,7 +1086,9 @@ test('public schemas cover the fields Studio sends and retain optional auth resu
   const definitions = core.tools('en') as Array<{ name: string, inputSchema: { properties: Record<string, unknown> } }>
   const locale = definitions.filter(t => t.inputSchema.properties.locale).map(t => t.name)
   const ui = core.readStudioHtml()
-  const list = ui.match(/var localizedTools = new Set\((\[[^\]]+\])\)/)?.[1]
+  const list =
+    ui.match(/var localizedTools = new Set\((\[[^\]]+\])\)/)?.[1] ??
+    ui.match(/new Set\((\["open_video_studio"[^\]]+\])\)/)?.[1]
   assert(list)
   assert.deepEqual(JSON.parse(list).sort(), locale.sort())
   assert(definitions.find(t => t.name === 'video_create')!.inputSchema.properties.restart_from)

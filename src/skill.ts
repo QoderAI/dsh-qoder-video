@@ -9,13 +9,13 @@
 export const VIDEO_SKILL_NAME = 'video'
 
 export const VIDEO_SKILL_DESCRIPTION =
-  'Generate and edit dynamic 720P/1080P MP4 videos with Qoder Cloud Agents (VideoGen HappyWan-Prime 45s omni-modal / Wan 3.0 + built-in video-shotcraft camera recipes + HyperFrames/FFmpeg editorial). Use when the user asks to create a video, promo, product demo, character story, vertical vlog, motion graphics, or edit/extend clips (e.g. "生成视频", "剪个视频", "做个宣传片", "出个 MP4", "make a video", "create a promo video").'
+  'Generate and edit dynamic 720P/1080P MP4 videos with Qoder Cloud Agents (VideoGen HappyWan-Prime 45s omni-modal / Wan 3.0 / Seedance 2.5 & 2.0 + built-in video-shotcraft camera recipes + HyperFrames/FFmpeg editorial). Use when the user asks to create a video, promo, product demo, character story, vertical vlog, motion graphics, or edit/extend clips (e.g. "生成视频", "剪个视频", "做个宣传片", "出个 MP4", "make a video", "create a promo video").'
 
 export const VIDEO_SKILL_CONTENT = `# Generate & Edit Dynamic Videos in DeepSeek Harness (\`dsh-qoder-video\`)
 
 You have direct access to Qoder Cloud Agents' dynamic video studio right inside this DeepSeek Harness conversation via \`video_create\`, \`video_status\`, \`video_revise\`, \`video_download\`, \`video_list\`, and \`video_cancel\`.
 
-The cloud director agent (\`qoder-video-agent:v11\`) runs in a dedicated cloud sandbox with **\`VideoGen\` (default \`HappyWan-Prime\` \`video_happywan_prime\`, default resolution \`720P\`, default duration \`15s\`, 4-shot concurrent parallel batch window with auto-\`429\` backoff, supporting \`2–45s\` single-call duration, native stereo lip-sync dialogue/foley/music, \`text_to_video\`, \`first_frame_to_video\` lossless product small-text alignment, and \`reference_to_video\` omni-reference with up to 50 images, 10 videos, and 10 audio clips plus video editing/extension)**, \`ImageGen\`, built-in **\`builtin:video-shotcraft\`**, and **HyperFrames + GSAP + FFmpeg**.
+The cloud director agent (\`qoder-video-agent:v11\`) runs in a dedicated cloud sandbox with **\`VideoGen\` (default \`HappyWan-Prime\` \`video_happywan_prime\`, default resolution \`720P\`, default duration \`15s\`, 4-shot concurrent parallel batch window with auto-\`429\` backoff, supporting \`2–45s\` single-call duration, native stereo lip-sync dialogue/foley/music, \`text_to_video\`, \`first_frame_to_video\` lossless product small-text alignment, \`reference_to_video\` omni-reference with up to 50 images, 10 videos, and 10 audio clips plus source-video subject editing/extension, and optional \`Seedance 2.5\` / \`Seedance 2.0\` / \`Wan 3.0\` models)**, \`ImageGen\`, built-in **\`builtin:video-shotcraft\`**, and **HyperFrames + GSAP + FFmpeg**.
 
 ## Main-Session Workflow
 

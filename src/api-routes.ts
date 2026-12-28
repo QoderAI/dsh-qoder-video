@@ -14,6 +14,7 @@
 import {
   MEDIA_ROUTE_PATH,
   RPC_ROUTE_PATH,
+  SAMPLE_ROUTE_PATH,
   STAGE_ROUTE_PATH,
   STUDIO_ROUTE_PATH,
 } from './constants.ts'
@@ -25,11 +26,13 @@ export interface VideoApiHandlers {
     readonly rpc: string
     readonly media: string
     readonly stage: string
+    readonly sample: string
   }
   readonly handleStudio: (req: Request) => Promise<Response>
   readonly handleRpc: (req: Request) => Promise<Response>
   readonly handleMedia: (req: Request) => Promise<Response>
   readonly handleStage: (req: Request) => Promise<Response>
+  readonly handleSample: (req: Request) => Promise<Response>
 }
 
 function jsonResponse(status: number, data: unknown): Response {
@@ -116,16 +119,22 @@ export function createVideoApiHandlers(core: VideoCoreInstance): VideoApiHandler
     return core.serveStageFetch(req)
   }
 
+  const handleSample = async (req: Request): Promise<Response> => {
+    return core.serveSampleFetch(req)
+  }
+
   return {
     paths: {
       studio: STUDIO_ROUTE_PATH,
       rpc: RPC_ROUTE_PATH,
       media: MEDIA_ROUTE_PATH,
       stage: STAGE_ROUTE_PATH,
+      sample: SAMPLE_ROUTE_PATH,
     },
     handleStudio,
     handleRpc,
     handleMedia,
     handleStage,
+    handleSample,
   }
 }

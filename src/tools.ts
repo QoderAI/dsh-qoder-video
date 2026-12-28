@@ -21,6 +21,7 @@ import { existsSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { VIDEO_GEN_MODEL_IDS } from './constants.ts'
 import type { VideoCoreInstance, VideoJobView } from './video-core.ts'
 
 export const VIDEO_CREATE_TOOL = 'video_create'
@@ -36,13 +37,7 @@ export interface VideoToolsOptions {
   readonly waitPollIntervalMs?: number | undefined
 }
 
-const VIDEO_MODEL_ENUM = [
-  'video_happywan_prime',
-  'video_happywan',
-  'video_wan',
-  'video_wan_prime',
-  'auto',
-] as const
+const VIDEO_MODEL_ENUM = VIDEO_GEN_MODEL_IDS
 
 const RESOLUTION_ENUM = ['1080P', '720P', '480P'] as const
 const ASPECT_ENUM = ['16:9', '9:16', '1:1'] as const
@@ -378,7 +373,7 @@ export function createQoderVideoTools(
       video_model: {
         type: 'string',
         enum: VIDEO_MODEL_ENUM,
-        description: 'VideoGen model: `video_happywan_prime` (default, high-speed 45s omni-reference), `video_happywan`, `video_wan` (Wan 3.0), `video_wan_prime`, or `auto`.',
+        description: 'VideoGen model: `video_happywan_prime` (default, high-speed 45s omni-reference), `video_happywan`, `video_wan` (Wan 3.0), `video_wan_prime`, `video_seedance_25` (Seedance 2.5), `video_seedance_25_flash`, `video_seedance_20`, `video_seedance_20_fast`, `video_seedance_20_mini`, or `auto`.',
       },
       model: {
         type: 'string',

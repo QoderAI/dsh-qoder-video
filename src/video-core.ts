@@ -54,6 +54,7 @@ export interface VideoCoreOptions {
   readonly demoStepMs?: number | undefined
   readonly mediaPath?: string | undefined
   readonly stagePath?: string | undefined
+  readonly samplePath?: string | undefined
   readonly noOsOpen?: boolean | undefined
 }
 
@@ -81,6 +82,7 @@ export interface VideoJobView {
   readonly title: string
   readonly prompt?: string | undefined
   readonly status: 'running' | 'done' | 'failed' | 'cancelled' | 'archived' | string
+  readonly unread?: boolean | undefined
   readonly failure_reason?: string | null | undefined
   readonly active_activity?: Record<string, unknown> | null | undefined
   readonly demo?: boolean | undefined
@@ -159,6 +161,7 @@ export interface VideoCoreInstance {
   readStudioHtml(): string
   serveMediaFetch(req: Request): Promise<Response>
   serveStageFetch(req: Request): Promise<Response>
+  serveSampleFetch(req: Request): Promise<Response>
   authStatus(verify?: boolean, locale?: string): Promise<VideoAuthStatus>
   saveCredential(params: { token: string; base_url?: string | undefined; kind?: 'pat' | 'sa_key' | undefined }): Promise<VideoAuthStatus>
   clearCredential(): Promise<VideoAuthStatus>
@@ -220,7 +223,7 @@ export class AppError extends Error {
 }
 
 export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstance {
-  const PLUGIN_VERSION = options.pluginVersion || "0.1.2";
+  const PLUGIN_VERSION = options.pluginVersion || "0.2.0";
   const RESOURCE_URI = "ui://qoder-video/app.html";
   const DEFAULT_BASE_URL = "https://api.qoder.com/api/v1/cloud";
   const CN_BASE_URL = "https://api.qoder.com.cn/api/v1/cloud";
@@ -244,6 +247,10 @@ export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstan
 
   const HOME_DIR = resolve(options.homeDir || process.env.QODER_VIDEO_HOME || join(homedir(), ".qoder-video"));
   const WORKBENCH_DIR = join(HOME_DIR, "workbenches");
+  const SAMPLE_CACHE_DIR = join(HOME_DIR, "sample-cache");
+  const DEFAULT_GLOBAL_SAMPLE_BASE_URL = "https://qoder-cloud-agents-release.oss-ap-southeast-1.aliyuncs.com/qoder-video";
+  const DEFAULT_CN_SAMPLE_BASE_URL = "https://cloud-sandbox-resource-bj.oss-accelerate.aliyuncs.com/qoder-video";
+  const DEFAULT_CN_SAMPLE_REGIONAL_BASE_URL = "https://cloud-sandbox-resource-bj.oss-cn-beijing.aliyuncs.com/qoder-video";
   const CRED_FILE = join(HOME_DIR, "credentials.json");
   const LEGACY_STATE_FILE = join(HOME_DIR, "state.json");
   const QCA_CONSOLE_CRED = join(homedir(), ".qca-console", "credentials.json");
@@ -253,6 +260,7 @@ export function createVideoCore(options: VideoCoreOptions = {}): VideoCoreInstan
   const MAX_ASSET_BYTES = 500 * 1024 * 1024;
   const MEDIA_PATH = options.mediaPath || "/api/qoder-video/media";
   const STAGE_PATH = options.stagePath || "/api/qoder-video/stage";
+  const SAMPLE_PATH = options.samplePath || "/api/qoder-video/samples";
   const isDemoModeForced = () => Boolean(options.demoMode?.() || process.env.QCA_DEMO === "1");
   const queueDownload = createDownloadQueue(2);
   const SDK_TOKEN_CACHE = null;
@@ -625,13 +633,14 @@ function loadState(profileKey = "") {
   const pk = activeStorageProfileKey(profileKey);
   const s = readJson(stateFileForProfile(pk)) || {};
   if (s.profile_key && s.profile_key !== pk) {
-    return { agents: {}, environments: {}, skills: {}, legacy_checked: {}, jobs: [] };
+    return { agents: {}, environments: {}, skills: {}, uploaded_files: {}, legacy_checked: {}, jobs: [] };
   }
   return {
     profile_key: pk,
     agents: s.agents || {},
     environments: s.environments || {},
     skills: s.skills || {},
+    uploaded_files: (s.uploaded_files && typeof s.uploaded_files === "object") ? s.uploaded_files : {},
     legacy_checked: (s.legacy_checked && typeof s.legacy_checked === "object") ? s.legacy_checked : {},
     jobs: Array.isArray(s.jobs) ? s.jobs : []
   };
@@ -654,8 +663,9 @@ function sanitizeJobForDisk(job) {
   if (typeof out.last_message === "string" && out.last_message.length > 2400) out.last_message = out.last_message.slice(0, 2400);
   if (Array.isArray(out.progress)) out.progress = out.progress.slice(-15).map((p) => String(p || "").slice(0, 240));
   if (Array.isArray(out.transcript)) {
-    const tail = out.transcript.slice(-120);
-    out.transcript = tail.map((it, idx) => sanitizeTranscriptItemForDisk(it, idx < tail.length - 30 ? 240 : 1600));
+    const total = out.transcript.length;
+    out.transcript = out.transcript.map((it, idx) => sanitizeTranscriptItemForDisk(it, idx < total - 30 ? 240 : 1600));
+    out.transcript_full = true;
   }
   return out;
 }
@@ -1613,7 +1623,8 @@ function executePlannedArtifactDownload(sessionId, plan, baseDir, { scope = null
         {
           signal: abortController.signal,
           allowOverwrite: Boolean(plan.allowOverwrite),
-          conflictTag: fileId
+          conflictTag: fileId,
+          isVpc: Boolean(scope?.profile_key?.startsWith("vpc:"))
         }
       );
       entry.status = "done";
@@ -1790,7 +1801,8 @@ async function serveMediaFetch(req) {
     return await withSubmission(start, () => proxyMediaFetch(
       req,
       (refresh, sig) => getPresignedUrl(fileId, refresh, { signal: sig, scope: liveScope }),
-      mimeFor(filename)
+      mimeFor(filename),
+      { isVpc: Boolean(liveScope?.profile_key?.startsWith("vpc:")) }
     ));
   } catch (err) {
     if (err?.code === "video/connection-changed") return new Response("Forbidden", { status: 403 });
@@ -1800,6 +1812,110 @@ async function serveMediaFetch(req) {
       headers: { "Content-Type": "text/plain; charset=utf-8" }
     });
   }
+}
+
+const INFLIGHT_SAMPLE_CACHES = new Map();
+
+function isValidSampleFilename(name) {
+  return (
+    typeof name === "string" &&
+    !name.includes("..") &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(?:webp|mp4|png|jpg|jpeg)$/u.test(name)
+  );
+}
+
+function isCnSampleRegion() {
+  if (detectHostRegion() === "cn") return true;
+  const auth = resolveAuth();
+  return Boolean(auth?.base_url && isCnUrl(auth.base_url));
+}
+
+function resolveSampleRemoteBaseUrl() {
+  const explicit = String(process.env.QODER_VIDEO_SAMPLE_BASE_URL || "").trim().replace(/\/+$/u, "");
+  if (explicit) return explicit;
+  if (activeVpcConfig()) return "";
+  if (isCnSampleRegion()) {
+    const cnBase = String(process.env.QODER_VIDEO_SAMPLE_CN_BASE_URL || "").trim().replace(/\/+$/u, "");
+    if (cnBase) return cnBase;
+    const accelOff = /^(?:0|false|off|no)$/iu.test(String(process.env.QODER_VIDEO_OSS_ACCELERATE ?? "1").trim());
+    return accelOff ? DEFAULT_CN_SAMPLE_REGIONAL_BASE_URL : DEFAULT_CN_SAMPLE_BASE_URL;
+  }
+  return DEFAULT_GLOBAL_SAMPLE_BASE_URL;
+}
+
+function resolveSampleUpstreamUrl(sampleName) {
+  const base = resolveSampleRemoteBaseUrl();
+  if (!base) return "";
+  const effectiveBase = base === DEFAULT_CN_SAMPLE_BASE_URL ? DEFAULT_CN_SAMPLE_REGIONAL_BASE_URL : base;
+  return `${effectiveBase}/${encodeURIComponent(sampleName)}`;
+}
+
+function findLocalSampleFile(sampleName) {
+  if (!isValidSampleFilename(sampleName)) return "";
+  const overrideDir = String(process.env.QODER_VIDEO_SAMPLE_DIR || "").trim();
+  if (overrideDir) {
+    const p = join(resolve(overrideDir), sampleName);
+    if (probeLocalFile(p).status === "complete") return p;
+  }
+  for (const r of pluginRoots()) {
+    const bundled = join(r, "assets", "samples", sampleName);
+    if (probeLocalFile(bundled).status === "complete") return bundled;
+  }
+  const cached = join(SAMPLE_CACHE_DIR, sampleName);
+  if (probeLocalFile(cached).status === "complete") return cached;
+  return "";
+}
+
+function cacheSampleFileInBackground(sampleName, remoteUrl) {
+  if (!isValidSampleFilename(sampleName) || !remoteUrl) return null;
+  const existing = INFLIGHT_SAMPLE_CACHES.get(sampleName);
+  if (existing) return existing;
+  const target = join(SAMPLE_CACHE_DIR, sampleName);
+  if (probeLocalFile(target).status === "complete") return Promise.resolve(target);
+
+  const task = queueDownload(async () => {
+    if (probeLocalFile(target).status === "complete") return target;
+    mkdirSync(SAMPLE_CACHE_DIR, { recursive: true });
+    const entry = { path: target, downloaded_bytes: 0, total_bytes: 0 };
+    await saveMedia(entry, async () => remoteUrl, {
+      allowOverwrite: true,
+      isVpc: Boolean(activeVpcConfig())
+    });
+    return entry.path;
+  })
+    .catch(() => "")
+    .finally(() => {
+      INFLIGHT_SAMPLE_CACHES.delete(sampleName);
+    });
+  INFLIGHT_SAMPLE_CACHES.set(sampleName, task);
+  return task;
+}
+
+async function serveSampleFetch(req) {
+  await refreshHostAuthCache();
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return new Response("Method Not Allowed", { status: 405, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
+  const urlObj = new URL(req.url, "http://localhost");
+  const sampleName = (urlObj.searchParams.get("name") || "").trim();
+  if (!isValidSampleFilename(sampleName)) {
+    return new Response("Not Found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
+  const localHit = findLocalSampleFile(sampleName);
+  if (localHit) {
+    return buildLocalRangeResponse(req, localHit, mimeFor(sampleName));
+  }
+  await ensureHostEnvHydrated();
+  const remoteUrl = resolveSampleUpstreamUrl(sampleName);
+  if (!remoteUrl) {
+    return new Response("Sample unavailable offline", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
+  if (req.method === "GET") {
+    cacheSampleFileInBackground(sampleName, remoteUrl);
+  }
+  return await proxyMediaFetch(req, async () => remoteUrl, mimeFor(sampleName), {
+    isVpc: Boolean(activeVpcConfig())
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1861,6 +1977,61 @@ const VIDEO_GEN_MODELS = [
     }
   },
   {
+    id: "video_seedance_25",
+    display_name: "Seedance 2.5",
+    short_label: "Seedance 2.5",
+    description_i18n: {
+      zh: "Seedance 2.5 旗舰视频生成模型",
+      en: "Seedance 2.5 flagship video generation model",
+      "zh-HK": "Seedance 2.5 旗艦影片生成模型",
+      "ko-KR": "Seedance 2.5 플래그십 비디오 생성 모델"
+    }
+  },
+  {
+    id: "video_seedance_25_flash",
+    display_name: "Seedance 2.5 Flash",
+    short_label: "⚡Seedance 2.5 Flash",
+    description_i18n: {
+      zh: "Seedance 2.5 Flash 高速视频生成模型",
+      en: "Seedance 2.5 Flash fast video generation model",
+      "zh-HK": "Seedance 2.5 Flash 高速影片生成模型",
+      "ko-KR": "Seedance 2.5 Flash 고속 비디오 생성 모델"
+    }
+  },
+  {
+    id: "video_seedance_20",
+    display_name: "Seedance 2.0",
+    short_label: "Seedance 2.0",
+    description_i18n: {
+      zh: "Seedance 2.0 标准视频生成模型",
+      en: "Seedance 2.0 standard video generation model",
+      "zh-HK": "Seedance 2.0 標準影片生成模型",
+      "ko-KR": "Seedance 2.0 표준 비디오 생성 모델"
+    }
+  },
+  {
+    id: "video_seedance_20_fast",
+    display_name: "Seedance 2.0 Fast",
+    short_label: "⚡Seedance 2.0 Fast",
+    description_i18n: {
+      zh: "Seedance 2.0 Fast 高速视频生成模型",
+      en: "Seedance 2.0 Fast high-speed video generation model",
+      "zh-HK": "Seedance 2.0 Fast 高速影片生成模型",
+      "ko-KR": "Seedance 2.0 Fast 고속 비디오 생성 모델"
+    }
+  },
+  {
+    id: "video_seedance_20_mini",
+    display_name: "Seedance 2.0 Mini",
+    short_label: "Seedance 2.0 Mini",
+    description_i18n: {
+      zh: "Seedance 2.0 Mini 轻量视频生成模型",
+      en: "Seedance 2.0 Mini lightweight video generation model",
+      "zh-HK": "Seedance 2.0 Mini 輕量影片生成模型",
+      "ko-KR": "Seedance 2.0 Mini 경량 비디오 생성 모델"
+    }
+  },
+  {
     id: "auto",
     display_name_i18n: {
       zh: "自动（Auto）",
@@ -1903,6 +2074,31 @@ const VIDEO_GEN_MODEL_ALIASES = {
   video_happywan_prime: "video_happywan_prime",
   "happywan-prime": "video_happywan_prime",
   happywan_prime: "video_happywan_prime",
+  video_seedance_25: "video_seedance_25",
+  "seedance 2.5": "video_seedance_25",
+  "seedance2.5": "video_seedance_25",
+  "seedance-2.5": "video_seedance_25",
+  seedance_25: "video_seedance_25",
+  video_seedance_25_flash: "video_seedance_25_flash",
+  "seedance 2.5 flash": "video_seedance_25_flash",
+  "seedance2.5-flash": "video_seedance_25_flash",
+  "seedance-2.5-flash": "video_seedance_25_flash",
+  seedance_25_flash: "video_seedance_25_flash",
+  video_seedance_20: "video_seedance_20",
+  "seedance 2.0": "video_seedance_20",
+  "seedance2.0": "video_seedance_20",
+  "seedance-2.0": "video_seedance_20",
+  seedance_20: "video_seedance_20",
+  video_seedance_20_fast: "video_seedance_20_fast",
+  "seedance 2.0 fast": "video_seedance_20_fast",
+  "seedance2.0-fast": "video_seedance_20_fast",
+  "seedance-2.0-fast": "video_seedance_20_fast",
+  seedance_20_fast: "video_seedance_20_fast",
+  video_seedance_20_mini: "video_seedance_20_mini",
+  "seedance 2.0 mini": "video_seedance_20_mini",
+  "seedance2.0-mini": "video_seedance_20_mini",
+  "seedance-2.0-mini": "video_seedance_20_mini",
+  seedance_20_mini: "video_seedance_20_mini",
   video_standard: "video_standard",
   video_prime: "video_prime"
 };
@@ -2857,6 +3053,19 @@ function parsePromptDuration(text = "") {
   return null;
 }
 
+function isSourceVideoEditPrompt(text = "", hasMountedVideo = false) {
+  if (!hasMountedVideo) return false;
+  const s = String(text);
+  return (
+    /(?:参考视频|参考原片|原片|原视频|reference\s*video|Video\s*1)/iu.test(s) &&
+    /(?:替换|换成|换为|改成|变为|变成|replace|swap|edit\s+(?:the\s+)?video|保留原片|运镜.*一致|节奏.*一致|BGM.*一致|复用原片音轨)/iu.test(s)
+  );
+}
+
+function isSingleContinuousShotPrompt(text = "") {
+  return /(?:一镜到底|单镜(?:头)?连贯|不切镜|single\s+continuous\s+(?:shot|take)|one[- ]take)/iu.test(String(text));
+}
+
 function buildBrief(args) {
   const fps = Number(args.fps) || 30;
   const aspect = args.aspect_ratio || "16:9";
@@ -2865,28 +3074,51 @@ function buildBrief(args) {
   const mode = MOTION_MODE_DESC[args.motion_mode] ? args.motion_mode : "auto";
   const vm = normalizeVideoGenModel(args.video_model);
   const isHappyWan = vm === "video_happywan" || vm === "video_happywan_prime";
+  const isSeedance = vm.startsWith("video_seedance_");
   const explicitDur = parsePromptDuration(args.prompt);
   const rawArgDur = Number(args.duration_seconds);
   const requestedDur = explicitDur || (Number.isFinite(rawArgDur) && rawArgDur > 0 ? Math.min(180, Math.max(3, Math.round(rawArgDur))) : null);
-  const hasMountedVideo = Boolean(args._mounted?.some((m) => /\.(mp4|mov|mkv|webm)$/iu.test(m.filename || m.mount_path || "")));
-  const dur = requestedDur || (hasMountedVideo ? null : DEFAULT_DURATION_SECONDS);
+  const mountedList = Array.isArray(args._mounted) ? args._mounted : [];
+  const mountedVideos = mountedList.filter((m) => /\.(mp4|mov|mkv|webm)$/iu.test(m.filename || m.mount_path || ""));
+  const mountedImages = mountedList.filter((m) => /\.(png|jpe?g|webp|bmp)$/iu.test(m.filename || m.mount_path || ""));
+  const hasMountedVideo = mountedVideos.length > 0;
+  const isSourceVideoEdit = isSourceVideoEditPrompt(args.prompt, hasMountedVideo);
+  const isSingleShot = !isSourceVideoEdit && isSingleContinuousShotPrompt(args.prompt);
+  const primaryVideo = mountedVideos[0] || null;
+  const dur = isSourceVideoEdit ? null : (requestedDur || (hasMountedVideo ? null : DEFAULT_DURATION_SECONDS));
   const isDefaultDur = !requestedDur && dur === DEFAULT_DURATION_SECONDS;
   const lines = ["# 视频简报", "", args.prompt.trim(), ""];
   const happyWanRule = isHappyWan
     ? "- **HappyWan 专属能力与提示词公式（当前模型：" + vm + "）**：单次 `VideoGen` 支持 `2–45s` 时长（或 `-1` 自适应时长）与最多 **70 个全模态参考**（50 张图 `[Image 1]..`、10 段视频 `Video 1..` 2–45s/24–60fps/≤200MB、10 段音频 `Audio 1..` 2–45s/≤15MB，各类独立从 1 编号）。编写 `VideoGen` 的 `prompt` 时请设 `prompt_extend: false` 并遵循黄金公式：`[景别与单一清晰运镜轨迹] + [主体不可变外观材质或 [Image N] 角色绑定] + [核心动作与时间演变（12–45s 长镜头可用 0–5s: ... 5–12s: Cut to ... 时间戳编排转场）] + [空间环境与真实物理光影] + [镜头焦段质感] + Sound: [双引号台词 \"...\" + 具体物理环境音/音效（若后期另铺统一 BGM 则写 no music）]`。若对现有视频做局部修改/换装/延展，使用 `mode: \"reference_to_video\"` 传入 `Video 1`，在 `prompt` 明确写出修改项与保持不变项（如 `edit the video: replace ... while keeping ... unchanged` 或 `extend the video`），并设 `ratio: \"adaptive\"`、`duration_seconds: -1`。"
-    : "- **Wan 3.0 模型约束（当前模型：" + vm + "）**：单次 `VideoGen` 时长 `2–30s`，`reference_to_video` 最多支持 10 张图 `[Image 1]..`、5 段视频 `Video 1..`（1–15s，输入视频+输出总长≤30s）、5 段音频 `Audio 1..`（1–15s）。";
-  const spec = [
-    `- 画幅与分辨率：${aspect} · **${resolution}**（成片目标像素：**${dimW}x${dimH}**）`,
-    `- 帧率：${fps} fps（成片统一封装为 ${fps} fps）`,
-    `- 剪辑/动效模式：${MOTION_MODE_DESC[mode]}`,
-    `- **工具显式授权与并行批次约束**：用户已在 Qoder Video Studio 明确要求生成视频，请积极调用 \`VideoGen\` 工具（模式可选 \`text_to_video\` / \`first_frame_to_video\` / \`reference_to_video\`，**务必显式传入 \`resolution: "${resolution}"\`**、\`ratio: "${aspect}"\`、\`audio: true\` 与清晰的镜头 \`name\`）。**所有独立镜头的 \`VideoGen\` 调用必须在准备好锚点图后，在同一轮回复中一次性并发发出（该轮勿混入 \`Bash\`/\`Write\` 调用）**，以命中云端并行批次（单批滑动窗口最多 **4 镜同时渲染**，其余镜头自动接续排队、遇 429 自动退避重试）；相邻镜头须具备「微距特写 ↔ 动态中景跟拍 ↔ 空间远景」景别反差；仅当 \`VideoGen\` 报错不可用时降级为代码合成，勿重复重试失败的 \`VideoGen\`。`,
-    happyWanRule,
-    "- 常规音轨检查使用 ffprobe 核对音轨与时长，用 ffmpeg silencedetect 或 volumedetect 检测音量。常规检查不安装语音识别依赖或下载模型。音量不能验证台词内容，若用户明确要求转写而工具不可用，说明限制并保留产物。",
-    "- 已生成的镜头足够剪辑时，直接复用并合成成片。除非用户明确要求，勿额外生成整片时长的视频。",
-    "- **审美与音画红线**：严禁手写 DOM 数字滚轮（易重影截断）、严禁角落 `01/06` 页码与 `01→02→03` PPT 流程图、严禁把界面截图缩成漆黑小块（UI 焦点画面须占视口宽 70%–84%）、严禁在实拍画面左上角糊大号口号字遮挡主体（实拍仅允许无字或底部 7%–10% 安全区电影小字字幕）、严禁用 `numpy` 正弦波合成廉价电子音（多镜原生音频用 FFmpeg `acrossfade` 平滑衔接）。"
-  ];
+    : isSeedance
+      ? "- **Seedance 模型约束（当前模型：" + vm + "）**：遵循当前工具 schema 与上游参数限制（单次 `VideoGen` 常规时长 `2–30s`，`reference_to_video` 最多支持 10 张图 `[Image 1]..`、5 段视频 `Video 1..`、5 段音频 `Audio 1..`；如具体型号有额外参数限制以工具返回提示为准）。"
+      : "- **Wan 3.0 模型约束（当前模型：" + vm + "）**：单次 `VideoGen` 时长 `2–30s`，`reference_to_video` 最多支持 10 张图 `[Image 1]..`、5 段视频 `Video 1..`（1–15s，输入视频+输出总长≤30s）、5 段音频 `Audio 1..`（1–15s）。";
+  const spec = isSourceVideoEdit
+    ? [
+        `- 目标时长与原片锁定：以挂载原片 \`Video 1\`（${primaryVideo.mount_path}）的实际时长与卡点为准${requestedDur ? `（参考原片时长约 ${requestedDur} 秒）` : ""}；**本次为原片局部替换编辑任务，必须跳过默认的多镜拆分策略，严禁拆成多段并行重新制作或脱离原片从零重拍**。`,
+        `- 画幅与分辨率：${aspect} · **${resolution}**（成片目标像素：**${dimW}x${dimH}**，\`VideoGen\` 编辑阶段设 \`ratio: "adaptive"\` 锁定原片画幅）`,
+        `- 帧率：${fps} fps（成片统一封装为 ${fps} fps）`,
+        `- 剪辑/动效模式：原片局部替换编辑（使用 \`VideoGen\` 的 \`mode: "reference_to_video"\` 对原片 \`Video 1\` 做单次全片连贯编辑，**严格执行「锁拍不锁骨」原则**：锁定原片的运镜轨迹、分身/主体空间站位、换装与卡点节奏、布景光影及总时长，同时让新主体严格保持参考图 \`[Image 1]\` 原本的头身比、四肢/脚部造型、轮廓与材质质感并按自身身体结构自然律动，**严禁残留原片旧主体的肢体特征（如猫脚、猫耳、猫尾）或旧物种习性动作（如四足猫步、舔爪）**，并通过 FFmpeg 直接复用原片音轨保证 BGM 一致）`,
+        `- **原片编辑工具约束（单次 \`reference_to_video\` + 角色自身形态保护）**：请直接单次调用 \`VideoGen\`（\`mode: "reference_to_video"\`），将挂载原片 \`${primaryVideo.mount_path}\`（对应 \`Video 1\`）${mountedImages.length ? ` 与参考图 ${mountedImages.map((img, i) => `\`${img.mount_path}\`（对应 \`[Image ${i + 1}]\`）`).join("、")}` : ""} 一并传入 \`media.references\`；显式设置 \`resolution: "${resolution}"\`、\`ratio: "adaptive"\`、\`duration_seconds: -1\`、\`prompt_extend: false\`（若模型不支持 \`-1\` 自适应时长，则按 \`ffprobe\` 测得的原片精确时长与画幅传入）。在 \`VideoGen\` 的 \`prompt\` 中必须同时写清**节奏/运镜不变量**与**新主体自身形态动作适配**（切勿把原片四足动物的骨骼姿态强套到非同类新角色上！推荐写法：\`edit Video 1: replace the original subject in Video 1 with the exact character from [Image 1]; strictly preserve [Image 1]'s native head-to-body proportions, limb and foot shapes, silhouette, and surface material with zero residual paws, ears, tail, fur, or species-specific gestures (no cat paws, cat tail, quadruped crawling, or paw-licking from Video 1)—let [Image 1] sway, turn, and pose naturally according to its own body structure while matching Video 1's camera movement, spatial staging, outfit-change beat timing, studio lighting, framing, and duration\`）。`,
+        `- **FFmpeg 原片音轨直接复用（保证 BGM 与卡点一致）**：先用 \`ffprobe\` 检查原片 \`${primaryVideo.mount_path}\` 是否含音频流；若含音轨，成片封装时**必须通过 FFmpeg 直接复用原片音轨**（例如 \`ffmpeg -y -i <videogen_edited.mp4> -i "${primaryVideo.mount_path}" -map 0:v:0 -map 1:a:0 -c:v libx264 -pix_fmt yuv420p -r ${fps} -c:a aac -b:a 192k -shortest -movflags +faststart <final.mp4>\`，禁止重配音乐或用重生成音频覆盖原片 BGM）；仅当原片无音轨时才保留 \`VideoGen\` 输出音轨。`,
+        happyWanRule,
+        "- 常规音轨检查使用 ffprobe 核对音轨与时长，用 ffmpeg silencedetect 或 volumedetect 检测音量。常规检查不安装语音识别依赖或下载模型。",
+        "- **审美与音画红线**：严禁在原片编辑画面上额外叠加左上角口号大字、角落页码或多余花字 UI，保持与原片一致的干净画面。"
+      ]
+    : [
+        `- 画幅与分辨率：${aspect} · **${resolution}**（成片目标像素：**${dimW}x${dimH}**）`,
+        `- 帧率：${fps} fps（成片统一封装为 ${fps} fps）`,
+        `- 剪辑/动效模式：${MOTION_MODE_DESC[mode]}`,
+        `- **工具显式授权与并行批次约束**：用户已在 Qoder Video Studio 明确要求生成视频，请积极调用 \`VideoGen\` 工具（模式可选 \`text_to_video\` / \`first_frame_to_video\` / \`reference_to_video\`，**务必显式传入 \`resolution: "${resolution}"\`**、\`ratio: "${aspect}"\`、\`audio: true\` 与清晰的镜头 \`name\`）。${isSingleShot ? "用户已明确要求单镜连贯生成，请按用户剧本单次调用 `VideoGen` 完成整段连贯镜头。" : "**所有独立镜头的 `VideoGen` 调用必须在准备好锚点图后，在同一轮回复中一次性并发发出（该轮勿混入 `Bash`/`Write` 调用）**，以命中云端并行批次（单批滑动窗口最多 **4 镜同时渲染**，其余镜头自动接续排队、遇 429 自动退避重试）；相邻镜头须具备「微距特写 ↔ 动态中景跟拍 ↔ 空间远景」景别反差；"}仅当 \`VideoGen\` 报错不可用时降级为代码合成，勿重复重试失败的 \`VideoGen\`。`,
+        happyWanRule,
+        "- 常规音轨检查使用 ffprobe 核对音轨与时长，用 ffmpeg silencedetect 或 volumedetect 检测音量。常规检查不安装语音识别依赖或下载模型。音量不能验证台词内容，若用户明确要求转写而工具不可用，说明限制并保留产物。",
+        "- 已生成的镜头足够剪辑时，直接复用并合成成片。除非用户明确要求，勿额外生成整片时长的视频。",
+        "- **审美与音画红线**：严禁手写 DOM 数字滚轮（易重影截断）、严禁角落 `01/06` 页码与 `01→02→03` PPT 流程图、严禁把界面截图缩成漆黑小块（UI 焦点画面须占视口宽 70%–84%）、严禁在实拍画面左上角糊大号口号字遮挡主体（实拍仅允许无字或底部 7%–10% 安全区电影小字字幕）、严禁用 `numpy` 正弦波合成廉价电子音（多镜原生音频用 FFmpeg `acrossfade` 平滑衔接）。"
+      ];
   if (dur) {
-    if (isDefaultDur) {
+    if (isSingleShot) {
+      spec.unshift(`- 目标时长：约 ${dur} 秒（用户要求单镜连贯 / 一镜到底，请使用单条约 ${dur} 秒的时间戳连贯镜头完成，勿额外并发多条超长废片）`);
+    } else if (isDefaultDur) {
       spec.unshift(`- 目标时长：默认约 ${dur} 秒（用户未指定时长时默认按 ${dur} 秒制作；请拆分为约 3 段 4–6 秒的短镜头在同一轮并行调用 \`VideoGen\`，各段时长之和须匹配约 ${dur} 秒，**严禁在用户未指定时长时默认生成 30–45s 超长片或多条全片长镜头**；仅当用户明确要求「一镜到底」时才用单条 HappyWan 时间戳镜头）`);
     } else if (dur < 9) {
       const suggestedShots = dur <= 5 ? 1 : 2;
@@ -3021,49 +3253,192 @@ function nextDisambiguatedFilename(baseName, usedNames) {
   return unique;
 }
 
+async function runWithConcurrency(items, limit, worker) {
+  if (!Array.isArray(items) || !items.length) return [];
+  const results = new Array(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+async function materializeAssetInputs(rawAssets = []) {
+  if (!Array.isArray(rawAssets) || !rawAssets.length) return [];
+  return runWithConcurrency(rawAssets.slice(0, 24), 3, async (raw) => {
+    const str = String(raw || "").trim();
+    if (!str.startsWith("sample:")) return raw;
+    const rest = str.slice("sample:".length);
+    const sepIdx = rest.indexOf(":");
+    const sampleName = (sepIdx >= 0 ? rest.slice(0, sepIdx) : rest).trim();
+    const displayRaw = (sepIdx >= 0 ? rest.slice(sepIdx + 1) : sampleName).trim() || sampleName;
+    if (!isValidSampleFilename(sampleName)) {
+      throw new AppError("video/bad-asset", `非法的内置样片素材标识：${sampleName}`);
+    }
+    let srcPath = findLocalSampleFile(sampleName);
+    if (!srcPath) {
+      await ensureHostEnvHydrated();
+      const remoteUrl = resolveSampleUpstreamUrl(sampleName);
+      if (!remoteUrl) {
+        throw new AppError("video/bad-asset", `离线环境下无法拉取样片参考素材：${sampleName}`);
+      }
+      srcPath = await cacheSampleFileInBackground(sampleName, remoteUrl);
+      if (!srcPath || probeLocalFile(srcPath).status !== "complete") {
+        throw new AppError("video/bad-asset", `下载样片参考素材失败：${sampleName}`);
+      }
+    }
+    const trueExt = extname(sampleName);
+    const dispExt = extname(displayRaw);
+    const stem = dispExt ? displayRaw.slice(0, -dispExt.length) : displayRaw;
+    const mountName = safeName(`${stem || "sample"}${trueExt}`);
+    const staged = stageAssetFromBuffer(mountName, readFileSync(srcPath));
+    return staged.staged_path;
+  });
+}
+
+const INFLIGHT_CLOUD_FILE_UPLOADS = new Map();
+
+function evictUploadedFileCacheKeys(cacheKeys = [], profileKey = "") {
+  const keys = (Array.isArray(cacheKeys) ? cacheKeys : []).filter(Boolean);
+  if (!keys.length) return;
+  const st = loadState(profileKey);
+  let changed = false;
+  for (const k of keys) {
+    if (st.uploaded_files && st.uploaded_files[k]) {
+      delete st.uploaded_files[k];
+      changed = true;
+    }
+  }
+  if (changed) saveState(st, profileKey);
+}
+
 // A file-backed Blob detects changes between fingerprinting and upload. Hash
 // asynchronously in bounded chunks and reuse the same Blob for the multipart body.
 async function prepareFiles(paths = []) {
+  const materialized = (paths || []).length ? await materializeAssetInputs(paths) : [];
   const files = [];
-  for (const path of new Set(paths.slice(0, 24).map(resolveLocalAssetPath))) {
+  for (const path of new Set(materialized.slice(0, 24).map(resolveLocalAssetPath))) {
     const blob = await openAsBlob(path, { type: mimeFor(assetName(path)) });
-    const digest = createHash("sha256").update(assetName(path)).update("\0");
-    for await (const chunk of blob.stream()) digest.update(chunk);
-    files.push({ path, blob, fingerprint: digest.digest("hex") });
+    const nameDigest = createHash("sha256").update(assetName(path)).update("\0");
+    const contentDigest = createHash("sha256");
+    for await (const chunk of blob.stream()) {
+      nameDigest.update(chunk);
+      contentDigest.update(chunk);
+    }
+    files.push({
+      path,
+      blob,
+      fingerprint: nameDigest.digest("hex"),
+      contentSha: contentDigest.digest("hex")
+    });
   }
   return files;
 }
 
-async function uploadAssets(files, existingNames = [], reusable = [], reuseOnly = false) {
-  const mounted = [];
-  const usedNames = new Set(existingNames);
-  for (const { path, blob, fingerprint } of files) {
-    const previous = reusable.find((m) => m.fingerprint === fingerprint && !mounted.includes(m));
-    if (previous) {
-      mounted.push(previous);
-      continue;
-    }
-    if (reuseOnly) throw new AppError("video/not-ready", "附件已变化，请重新核对任务后提交");
-    const filename = cleanMountFilename(path, usedNames);
-    const sendUpload = async (cloudName) => {
-      const form = new FormData();
-      form.append("file", blob, cloudName);
-      form.append("name", cloudName);
-      return api("/files", { method: "POST", body: form, timeout: 300000 });
-    };
+async function uploadSingleBlobToCloud(blob, filename, fileCacheKey, profileKey, { skipCache = false } = {}) {
+  if (!skipCache && fileCacheKey && INFLIGHT_CLOUD_FILE_UPLOADS.has(fileCacheKey)) {
+    return INFLIGHT_CLOUD_FILE_UPLOADS.get(fileCacheKey);
+  }
+  const sendUpload = async (cloudName) => {
+    const form = new FormData();
+    form.append("file", blob, cloudName);
+    form.append("name", cloudName);
+    return api("/files", { method: "POST", body: form, timeout: 300000 });
+  };
+  const activeStore = submission.getStore();
+  const task = withSubmission(activeStore, async () => {
     let file;
     try {
       file = await sendUpload(filename);
     } catch (err) {
-      if (err.httpStatus !== 409) throw err;
+      if (err.httpStatus !== 409 && !/HTTP 409|already exists|duplicate|conflict|已存在|已有/iu.test(String(err?.message || ""))) {
+        throw err;
+      }
       const ext = extname(filename);
       const stem = ext ? filename.slice(0, -ext.length) : filename;
       file = await sendUpload(`${stem}-${randomBytes(3).toString("hex")}${ext}`);
     }
     if (!file?.id) throw new AppError("video/upload", `上传素材失败：${filename}`);
-    mounted.push({ fingerprint, file_id: file.id, filename, mount_path: `/data/inputs/${filename}` });
+    if (fileCacheKey) {
+      const latest = loadState(profileKey);
+      latest.uploaded_files ||= {};
+      latest.uploaded_files[fileCacheKey] = { file_id: file.id, at: Date.now(), size: blob.size };
+      saveState(latest, profileKey);
+    }
+    return file.id;
+  }).finally(() => {
+    if (fileCacheKey) INFLIGHT_CLOUD_FILE_UPLOADS.delete(fileCacheKey);
+  });
+  if (!skipCache && fileCacheKey) INFLIGHT_CLOUD_FILE_UPLOADS.set(fileCacheKey, task);
+  return task;
+}
+
+async function uploadAssets(files, existingNames = [], reusable = [], reuseOnly = false, { skipCache = false } = {}) {
+  if (!Array.isArray(files) || !files.length) return [];
+  const usedNames = new Set(existingNames);
+  const usedReusable = new Set();
+  const activeScope = submission.getStore()?.scope || (resolveAuth() ? authScopeMeta(await resolvedAuth()) : null);
+  const cachedFilesMap = (!skipCache && activeScope) ? (loadState(activeScope.profile_key).uploaded_files || {}) : {};
+
+  const prepared = [];
+  for (const { path, blob, fingerprint, contentSha } of files) {
+    const previous = reusable.find((m) => m.fingerprint === fingerprint && !usedReusable.has(m));
+    if (previous) {
+      usedReusable.add(previous);
+      prepared.push({ kind: "reused", entry: previous });
+      continue;
+    }
+    if (reuseOnly) throw new AppError("video/not-ready", "附件已变化，请重新核对任务后提交");
+    const filename = cleanMountFilename(path, usedNames);
+    const fileCacheKey = (activeScope && contentSha)
+      ? `${activeScope.base_url}|${activeScope.account_scope}|${activeScope.workspace_biz || "default"}|sha256:${contentSha}`
+      : "";
+    const cachedHit = (!skipCache && fileCacheKey) ? cachedFilesMap[fileCacheKey] : null;
+    if (cachedHit?.file_id) {
+      prepared.push({
+        kind: "cached",
+        entry: {
+          fingerprint,
+          file_id: cachedHit.file_id,
+          filename,
+          mount_path: `/data/inputs/${filename}`,
+          from_cache: true,
+          cache_key: fileCacheKey
+        }
+      });
+      continue;
+    }
+    prepared.push({
+      kind: "upload",
+      blob,
+      filename,
+      fingerprint,
+      fileCacheKey,
+      profileKey: activeScope?.profile_key || ""
+    });
   }
-  return mounted;
+
+  return runWithConcurrency(prepared, 3, async (item) => {
+    if (item.kind === "reused" || item.kind === "cached") return item.entry;
+    const fileId = await uploadSingleBlobToCloud(
+      item.blob,
+      item.filename,
+      item.fileCacheKey,
+      item.profileKey,
+      { skipCache }
+    );
+    return {
+      fingerprint: item.fingerprint,
+      file_id: fileId,
+      filename: item.filename,
+      mount_path: `/data/inputs/${item.filename}`,
+      ...(item.fileCacheKey ? { cache_key: item.fileCacheKey } : {})
+    };
+  });
 }
 
 async function sessionResources(sessionId, liveSession, mounts) {
@@ -3214,10 +3589,12 @@ async function createVideo(args) {
   const resolution = normalizeResolution(args.resolution);
   const resolvedSkills = await resolveSessionSkills(args.skills);
   if (!resolveAuth()) {
+    const matAssets = (args.assets || []).length ? await materializeAssetInputs(args.assets) : [];
     const demoNames = new Set();
-    const demoAssets = (args.assets || []).slice(0, 24).map((raw) => cleanMountFilename(resolveLocalAssetPath(raw), demoNames));
+    const demoAssets = matAssets.slice(0, 24).map((raw) => cleanMountFilename(resolveLocalAssetPath(raw), demoNames));
     return enrichJob(demo.create({
       ...args,
+      assets: matAssets,
       model,
       video_model: videoModel,
       resolution,
@@ -3283,25 +3660,35 @@ async function createOrResumeDraft(draft, director, resolvedSkills, key, files, 
     });
   }
   let [agentId, environmentId] = await prepareSession(director);
-  const mounted = await uploadAssets(files);
-  const buildSessionBody = (agId, envId) => {
+  let mounted = await uploadAssets(files);
+  const buildSessionBody = (agId, envId, mountedResources) => {
     const b = {
       agent: { id: agId, type: "agent" },
       environment_id: envId,
       title: `🎬 ${title}`,
       metadata: { ...SOURCE_METADATA, [OWNER_KEY]: "qoder-video-job" }
     };
-    if (mounted.length) b.resources = mounted.map((m) => ({ type: "file", file_id: m.file_id, mount_path: m.mount_path }));
+    if (mountedResources.length) b.resources = mountedResources.map((m) => ({ type: "file", file_id: m.file_id, mount_path: m.mount_path }));
     if (spec.max_credit_cost) b.max_credit_cost = spec.max_credit_cost;
     return b;
   };
   let session;
   try {
-    session = await api("/sessions", { method: "POST", body: buildSessionBody(agentId, environmentId) });
+    session = await api("/sessions", { method: "POST", body: buildSessionBody(agentId, environmentId, mounted) });
   } catch (err) {
-    if (!isNotFoundError(err)) throw err;
-    [agentId, environmentId] = await prepareSession(director, { forceRefresh: true });
-    session = await api("/sessions", { method: "POST", body: buildSessionBody(agentId, environmentId) });
+    if (err.recovery) throw err;
+    const errMsg = String(err?.message || "");
+    const usedCachedFiles = mounted.some((m) => m.from_cache);
+    const maybeStaleFile = usedCachedFiles && (isNotFoundError(err) || /HTTP 40[049]|file|resource|expired|invalid/iu.test(errMsg));
+    if (!isNotFoundError(err) && !maybeStaleFile) throw err;
+    if (maybeStaleFile) {
+      evictUploadedFileCacheKeys(mounted.map((m) => m.cache_key), scope.profile_key);
+      mounted = await uploadAssets(files, [], [], false, { skipCache: true });
+    }
+    if (isNotFoundError(err)) {
+      [agentId, environmentId] = await prepareSession(director, { forceRefresh: true });
+    }
+    session = await api("/sessions", { method: "POST", body: buildSessionBody(agentId, environmentId, mounted) });
   }
   const pinned = agentId === director.pinned;
   return withJobChange(session.id, () => submitInitialBrief(draft, session, {
@@ -3357,6 +3744,7 @@ async function submitInitialBrief(draft, session, pending, resolvedSkills, setDi
   const saved = upsertJob({
     ...job,
     status: "running",
+    unread: false,
     pending_create: undefined,
     private_draft: undefined,
     cancel_pending: false,
@@ -3366,6 +3754,26 @@ async function submitInitialBrief(draft, session, pending, resolvedSkills, setDi
     failure_reason: null
   });
   return enrichJob(saved, submission.getStore().scope);
+}
+
+async function preuploadAssetsForDraft(args = {}) {
+  await ensureMediaServer();
+  const rawList = Array.isArray(args.assets) ? args.assets.filter(Boolean).slice(0, 24) : [];
+  if (!rawList.length) return { preuploaded: 0, cached: 0 };
+  if (!resolveAuth()) {
+    const mat = await materializeAssetInputs(rawList);
+    return { preuploaded: mat.length, cached: 0, demo: true };
+  }
+  const files = await prepareFiles(rawList);
+  const [, , mounted] = await awaitBoundRequests([
+    resolveDirectorForSend(args.model).then((director) => ensureAgent(director)).catch(() => null),
+    ensureEnvironment().catch(() => null),
+    uploadAssets(files)
+  ]);
+  return {
+    preuploaded: Array.isArray(mounted) ? mounted.length : 0,
+    cached: Array.isArray(mounted) ? mounted.filter((m) => m.from_cache).length : 0
+  };
 }
 
 const STATUS_MAP = { running: "running", cancelling: "running", rescheduling: "running", idle: "done", terminated: "failed" };
@@ -3832,7 +4240,7 @@ function buildTranscript(events, job, running, finalStatus = "running", locale =
   }
   if (job && typeof job === "object") job.active_activity = activeActivity;
 
-  return [...items, ...pendingTail].slice(-120);
+  return [...items, ...pendingTail];
 }
 
 function resumeSettingsHash(model, videoModel, resolution, skills) {
@@ -3890,6 +4298,7 @@ function enrichJob(job, explicitScope = null) {
   if (resumeResolution) view.spec = { ...job.spec, resolution: resumeResolution };
   return {
     ...view,
+    unread: Boolean(job.unread),
     artifacts,
     output_dir: job.output_dir || defaultJobDir(job.session_id, undefined, job),
     stage: detectStage(job.transcript || [], job.status)
@@ -3926,16 +4335,25 @@ function deliveryFields(receipt, attempt) {
   };
 }
 
-async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = false, locale = detectHostLocale() } = {}) {
+async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = false, markRead = false, locale = detectHostLocale() } = {}) {
   const signal = AbortSignal.timeout(STATUS_READ_TIMEOUT_MS);
   await ensureMediaServer();
   await ensureHostEnvHydrated();
-  if (!resolveAuth()) return enrichJob(demo.status(sessionId), DEMO_SCOPE);
+  if (!resolveAuth()) return enrichJob(demo.status(sessionId, markRead), DEMO_SCOPE);
   const auth = await resolvedAuth();
   const scope = authScopeMeta(auth);
-  const cachedJob = findScopedJob(sessionId, scope);
+  let cachedJob = findScopedJob(sessionId, scope);
+  if (markRead && cachedJob?.unread) {
+    cachedJob = upsertJob({ ...cachedJob, unread: false }, scope.profile_key);
+  }
+  const legacyTruncatedCache = Boolean(
+    Array.isArray(cachedJob?.transcript) &&
+    cachedJob.transcript.length >= 120 &&
+    cachedJob.transcript_full !== true
+  );
   if (
     prefer_cache &&
+    !legacyTruncatedCache &&
     cachedJob &&
     !cachedJob.cancel_pending &&
     cachedJob.status &&
@@ -4139,6 +4557,12 @@ async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = 
   const effectiveOutTs = Math.max(latestOutTs, initOutTs);
   const liveDirector = sessionDirectorId(session, null);
   const liveVideo = sessionVideoModel(session);
+  const priorStatus = latestPrior?.status ?? job?.status;
+  const nextUnread = (finalStatus === "running" || markRead)
+    ? false
+    : ((priorStatus === "running" && finalStatus === "done")
+      ? true
+      : Boolean(latestPrior?.unread ?? job?.unread));
   const nextJob = {
     ...job,
     ...latestPrior,
@@ -4162,6 +4586,7 @@ async function videoStatus(sessionId, { prefer_cache = false, allowAutoResume = 
     cancel_pending: Boolean(job.cancel_pending && finalStatus === "running"),
     terminated: session?.status === "terminated",
     status: finalStatus,
+    unread: nextUnread,
     failure_reason: finalStatus === "failed" ? (failureReason || latestPrior.failure_reason || job.failure_reason || null) : null,
     credits_used: creditsUsed,
     active_seconds: activeSeconds,
@@ -4322,7 +4747,8 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
   const initialMounts = pending?.mounts || [];
   const previousMounts = confirmedMounts(baseJob.resume_mounts || [], resources);
   const reusable = [...initialMounts, ...previousMounts];
-  const mounted = await uploadAssets(await prepareFiles(rawAssets), existingNames, reusable, retryResume);
+  const filesForRevise = await prepareFiles(rawAssets);
+  const mounted = await uploadAssets(filesForRevise, existingNames, reusable, retryResume);
   const usedSet = new Set([...existingNames, ...mounted.map((m) => m.filename)]);
   if (resumeOnly && (mounted.length || resolvedSkills || retryWithChanges)) {
     // Uploading large inputs may take minutes. Check again before changing the session.
@@ -4435,8 +4861,25 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
 
   let receipt;
   try {
-    for (const m of mounted) {
-      if (!reusable.includes(m)) await attachSessionFileWithRetry(sessionId, m, usedSet, rememberMount);
+    let attached = false;
+    for (let idx = 0; idx < mounted.length; idx++) {
+      let m = mounted[idx];
+      if (!reusable.includes(m)) {
+        try {
+          await attachSessionFileWithRetry(sessionId, m, usedSet, rememberMount);
+        } catch (attachErr) {
+          if (m.from_cache && (isNotFoundError(attachErr) || /HTTP 40[049]|file|resource|expired|invalid/iu.test(String(attachErr?.message || "")))) {
+            evictUploadedFileCacheKeys([m.cache_key], activeScope.profile_key);
+            const freshList = await uploadAssets([filesForRevise[idx]], existingNames, [], false, { skipCache: true });
+            m = freshList[0];
+            mounted[idx] = m;
+            usedSet.add(m.filename);
+            await attachSessionFileWithRetry(sessionId, m, usedSet, rememberMount);
+          } else {
+            throw attachErr;
+          }
+        }
+      }
       if (!initialMounts.includes(m)) confirmed.push(m);
     }
     if (!replay) settingsApplied = await applySessionAgentPatch(sessionId, agentPatch);
@@ -4484,13 +4927,14 @@ async function reviseVideo(sessionId, instruction, requestedModel, rawAssets = [
     ...activeScope,
     downloads: mergeJobDownloads(baseJob.downloads, latestBase.downloads),
     ...(liveCredits !== null ? { credits_used: liveCredits } : {}),
-    transcript: [...prevTranscript, optimisticEntry].slice(-150),
+    transcript: [...prevTranscript, optimisticEntry],
     spec: {
       ...nextSpec,
       ...(nextResolution ? { resolution: nextResolution } : {}),
       ...(mergedNames.length ? { mounted_names: mergedNames } : {})
     },
     status: "running",
+    unread: false,
     last_submit_at: nowIso,
     last_submit_event_id: receipt.id,
     cancel_requested_at: null,
@@ -5226,9 +5670,12 @@ const demo = (() => {
   ];
   const STEP_MS = Number(options.demoStepMs) > 0 ? Number(options.demoStepMs) : 950;
   const jobs = new Map();
-  const view = (j) => {
+  const view = (j, markRead = false) => {
     const n = j.cancelledSteps ?? (Math.min(steps.length, Math.floor((Date.now() - j.t0) / STEP_MS) + 1));
     const done = !j.cancelled && n >= steps.length;
+    if (!done) j.seenDone = false;
+    else if (markRead) j.seenDone = true;
+    const unread = Boolean(done && !j.seenDone);
     const targetRes = j.job.spec?.resolution || DEFAULT_RESOLUTION;
     const transcript = [{ id: "u0", kind: "user", text: j.job.prompt, at: j.job.created_at || new Date(j.t0).toISOString(), spec: j.job.spec }];
     const pendingDemo = [];
@@ -5299,6 +5746,7 @@ const demo = (() => {
     return {
       ...j.job,
       status: statusVal,
+      unread,
       active_activity: activeActivity,
       credits_used: creditsUsed,
       transcript,
@@ -5349,7 +5797,7 @@ const demo = (() => {
       });
       return view(jobs.get(id));
     },
-    status: (id) => view(get(id)),
+    status: (id, markRead = false) => view(get(id), Boolean(markRead)),
     revise(id, instruction, nextModel, resolvedSkills = null, nextVideoModel = "", { interrupt = false, resolution: nextResolution = "" } = {}) {
       const j = get(id);
       const curCount = j.cancelledSteps ?? (Math.min(steps.length, Math.floor((Date.now() - j.t0) / STEP_MS) + 1));
@@ -5588,7 +6036,20 @@ function tools(locale = detectHostLocale()) {
   const both = { ui: { resourceUri: RESOURCE_URI, visibility: ["model", "app"] } };
   const appOnly = { ui: { resourceUri: RESOURCE_URI, visibility: ["app"] } };
   const sessionId = str(tr("video_create 返回的 session_id", "session_id returned by video_create", "video_create 返回的 session_id", "video_create가 반환한 session_id"), 128);
-  const videoModels = ["auto", "video_wan", "video_wan_prime", "video_happywan", "video_happywan_prime", "video_standard", "video_prime"];
+  const videoModels = [
+    "auto",
+    "video_wan",
+    "video_wan_prime",
+    "video_happywan",
+    "video_happywan_prime",
+    "video_seedance_25",
+    "video_seedance_25_flash",
+    "video_seedance_20",
+    "video_seedance_20_fast",
+    "video_seedance_20_mini",
+    "video_standard",
+    "video_prime"
+  ];
   const optLocale = str(tr("可选：界面语言覆盖（zh / en / zh-HK / ko-KR）", "Optional UI locale override (zh / en / zh-HK / ko-KR)", "可選：介面語言覆蓋（zh / en / zh-HK / ko-KR）", "선택: UI 언어 재정의 (zh / en / zh-HK / ko-KR)"), 32);
   return [
     {
@@ -5678,6 +6139,7 @@ function tools(locale = detectHostLocale()) {
         session_id: sessionId,
         prefer_cache: { type: "boolean", description: tr("可选：若已完成且本地已有完整轨迹缓存则直接秒回", "Optional: return cached completed transcript immediately if available", "可選：若已完成且本機已有完整軌跡快取則立即返回", "선택: 완료된 작업의 로컬 캐시가 있으면 즉시 반환") },
         allow_auto_resume: { type: "boolean", description: tr("仅制作中巡检时允许断流续跑，默认只查询", "Allow recovery on active polls only. Defaults to query only.", "僅製作中巡檢時允許斷流續跑，預設僅查詢", "진행 중에만 자동 재개합니다. 기본값은 조회 전용입니다.") },
+        mark_read: { type: "boolean", description: tr("可选：标记该已完成任务为已读并清除左侧未读提示点", "Optional: mark a completed job as read and clear its unread indicator", "可選：標記已完成任務為已讀並清除未讀提示點", "선택: 완료된 작업을 읽음으로 표시하고 읽지 않음 배지 해제") },
         locale: optLocale
       }, ["session_id"]),
       annotations: { readOnlyHint: false },
@@ -5734,6 +6196,16 @@ function tools(locale = detectHostLocale()) {
         filename: str(tr("原始文件名", "Original filename", "原始檔案名稱", "원본 파일 이름"), 255),
         data_base64: str(tr("Base64 编码的文件内容", "Base64-encoded file bytes", "Base64 編碼的檔案內容", "Base64 인코딩된 파일 데이터"), 36000000)
       }, ["filename", "data_base64"]),
+      _meta: appOnly
+    },
+    {
+      name: "video_preupload_assets",
+      title: tr("后台预上传草稿素材", "Pre-upload Draft Assets", "背景預上載草稿素材", "초안 미디어 백그라운드 사전 업로드"),
+      description: tr("在用户选择素材后提前并发上传至云端并缓存 SHA-256 file_id，发送时秒开复用。", "Pre-upload staged draft media files in the background and cache their cloud file_id by SHA-256 for instant submission.", "於選取素材後提前並行上載至雲端並快取 SHA-256 file_id，傳送時秒開複用。", "미디어를 선택한 즉시 백그라운드에서 클라우드에 사전 업로드하고 SHA-256 file_id를 캐싱하여 전송 시 즉시 재사용합니다."),
+      inputSchema: schema({
+        assets: { type: "array", maxItems: 24, items: str(tr("暂存文件路径或 sample: 引用", "Staged file path or sample: reference", "暫存檔案路徑或 sample: 引用", "스테이징된 경로 또는 sample: 참조"), 1024) },
+        model: str(tr("可选：顺带预热导演 Agent 使用的模型 ID", "Optional model ID for warming Director Agent", "可選：預熱導演 Agent 的模型 ID", "선택: 디렉터 에이전트 예열용 모델 ID"), 128)
+      }, ["assets"]),
       _meta: appOnly
     },
     {
@@ -6044,6 +6516,7 @@ function compactJobForStudio(job, { includeCompactTranscript = false } = {}) {
     title: job.title || job.session_id,
     prompt: typeof job.prompt === "string" ? job.prompt.slice(0, includeCompactTranscript ? 4000 : 220) : "",
     status: job.status,
+    unread: Boolean(job.unread),
     failure_reason: typeof job.failure_reason === "string" ? job.failure_reason.slice(0, 500) : null,
     active_activity: job.active_activity || null,
     demo: Boolean(job.demo),
@@ -6371,6 +6844,7 @@ async function dispatchTool(name, args) {
         version: PLUGIN_VERSION,
         media_origin: "",
         stage_url_prefix: `${STAGE_PATH}?name=`,
+        sample_url_prefix: `${SAMPLE_PATH}?name=`,
         default_out_dir: DEFAULT_OUT_DIR
       }, tr(
         `已打开 Qoder Video 工作台${activeSid ? `（当前任务：${activeSid}）` : ""}。`,
@@ -6384,6 +6858,10 @@ async function dispatchTool(name, args) {
       const b64 = need(args, "data_base64").replace(/^data:[^;]+;base64,/iu, "");
       const out = stageAssetFromBuffer(nameArg, Buffer.from(b64, "base64"));
       return success(out, tr(`已暂存素材 ${out.filename}`, `Staged asset ${out.filename}`, `已暫存素材 ${out.filename}`, `미디어 스테이징 완료: ${out.filename}`));
+    }
+    case "video_preupload_assets": {
+      const out = await preuploadAssetsForDraft(args);
+      return success(out, tr(`已预上传 ${out.preuploaded} 个素材`, `Pre-uploaded ${out.preuploaded} asset(s)`, `已預上載 ${out.preuploaded} 個素材`, `미디어 ${out.preuploaded}개 사전 업로드 완료`));
     }
     case "video_create": {
       const prompt = need(args, "prompt");
@@ -6399,7 +6877,12 @@ async function dispatchTool(name, args) {
       ));
     }
     case "video_status": {
-      const job = await videoStatus(need(args, "session_id"), { prefer_cache: args.prefer_cache === true, allowAutoResume: args.allow_auto_resume === true, locale });
+      const job = await videoStatus(need(args, "session_id"), {
+        prefer_cache: args.prefer_cache === true,
+        allowAutoResume: args.allow_auto_resume === true,
+        markRead: args.mark_read === true,
+        locale
+      });
       return success(job, jobText(job, locale));
     }
     case "video_revise": {
@@ -6593,6 +7076,7 @@ async function dispatchTool(name, args) {
     readStudioHtml,
     serveMediaFetch,
     serveStageFetch,
+    serveSampleFetch,
     authStatus,
     saveCredential,
     clearCredential,
