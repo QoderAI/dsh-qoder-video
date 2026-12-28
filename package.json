@@ -62,7 +62,7 @@
     "dsh": ">=0.2.0-0 <0.4.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/bundle.mts",
+    "build": "tsc -p tsconfig.json && node --experimental-strip-types scripts/bundle.mts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.ui.json --noEmit",
     "test": "node --experimental-strip-types --test tests/*.spec.ts",
     "prepack": "npm run build"

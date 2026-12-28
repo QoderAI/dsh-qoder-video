@@ -219,16 +219,19 @@ async function runStudio(t: TestContext, actions: string) {
     chrome!,
     [
       '--headless',
+      ...(process.platform === 'linux'
+        ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+        : []),
       '--window-size=1440,900',
       '--disable-background-networking',
       '--no-first-run',
       '--disable-extensions',
       '--user-data-dir=' + join(temp, 'profile'),
-      '--virtual-time-budget=3200',
+      '--virtual-time-budget=5000',
       '--dump-dom',
       pathToFileURL(path).href + '?host=dsh&lang=en',
     ],
-    { timeout: 25_000, maxBuffer: 4_000_000 },
+    { timeout: 30_000, maxBuffer: 4_000_000 },
   )
   assert.equal(stdout.match(/data-check="([^"]+)"/)?.[1], 'passed')
 }

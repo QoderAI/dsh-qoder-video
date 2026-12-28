@@ -1,0 +1,29 @@
+/* 组件只登记自己的可见性边界；暂停属性向下覆盖该组件拥有的 CSS 动画。 */
+[data-animation-paused],
+[data-animation-paused]::before,
+[data-animation-paused]::after,
+[data-animation-paused] *,
+[data-animation-paused] *::before,
+[data-animation-paused] *::after {
+  animation-play-state: paused !important;
+}
+
+@keyframes qoder-text-shimmer {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+
+.qoder-text-shimmer {
+  animation: qoder-text-shimmer var(--qoder-shimmer-duration, 2s) linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qoder-text-shimmer {
+    animation: none;
+    background-position: 0% center;
+  }
+}
