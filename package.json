@@ -9,7 +9,7 @@
   "bugs": {
     "url": "https://github.com/QoderAI/dsh-qoder-video/issues"
   },
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
@@ -59,7 +59,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.0-0 <0.4.0"
+    "dsh": ">=0.2.0-0 <0.5.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node --experimental-strip-types scripts/bundle.mts",
@@ -69,11 +69,11 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0-0 <5",
-    "@deepseek-ai/dsh-commands": ">=0.2.0-0 <0.4.0",
-    "@deepseek-ai/dsh-credentials": ">=0.2.0-0 <0.4.0",
-    "@deepseek-ai/dsh-launch-environment": ">=0.2.0-0 <0.4.0",
-    "@deepseek-ai/dsh-settings": ">=0.2.0-0 <0.4.0",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-0 <0.4.0",
+    "@deepseek-ai/dsh-commands": ">=0.2.0-0 <0.5.0",
+    "@deepseek-ai/dsh-credentials": ">=0.2.0-0 <0.5.0",
+    "@deepseek-ai/dsh-launch-environment": ">=0.2.0-0 <0.5.0",
+    "@deepseek-ai/dsh-settings": ">=0.2.0-0 <0.5.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-0 <0.5.0",
     "@deepseek-ai/schemastery": ">=3.18.0-0 <4"
   },
   "devDependencies": {

@@ -1,5 +1,5 @@
 export const MCP_UI_PROTOCOL = "2026-01-26"
-export const PLUGIN_APP_INFO = { name: "dsh-qoder-video", version: "0.2.0" }
+export const PLUGIN_APP_INFO = { name: "dsh-qoder-video", version: "0.2.1" }
 
 export interface HostContextPayload {
   theme?: string
