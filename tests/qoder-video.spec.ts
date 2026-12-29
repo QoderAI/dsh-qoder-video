@@ -283,6 +283,152 @@ describe('dsh-qoder-video client.js UI bundle', () => {
     assert.equal(navSlot.spec.order, 16)
     assert.equal(navSlot.spec.label(), '视频')
   })
+
+  it('respects DSH data-ds-theme-source / data-ds-dark-theme over OS prefers-color-scheme: dark, ignores rgba(0,0,0,0), and appends version query &v=', () => {
+    const code = readFileSync(join(REPO_ROOT, 'client.js'), 'utf8')
+
+    function renderStudioIframeSrc(opts: {
+      dsThemeSource?: string | null
+      dsDarkAttr?: boolean
+      colorScheme?: string
+      bodyBg?: string
+      osDark?: boolean
+      origin?: string
+    }) {
+      let loadedModule: any = null
+      const registeredSlots: any[] = []
+      const posted: any[] = []
+      let mutationCb: (() => void) | null = null
+      let effectFn: (() => void) | null = null
+      let darkOnBody = Boolean(opts.dsDarkAttr)
+
+      class FakeMutationObserver {
+        observed: { target: unknown; options: any }[] = []
+        constructor(cb: () => void) {
+          mutationCb = cb
+        }
+        observe(target: unknown, options: any) {
+          this.observed.push({ target, options })
+        }
+        disconnect() {}
+      }
+
+      const rootEl = {
+        lang: 'zh-CN',
+        style: { colorScheme: opts.colorScheme ?? '' },
+        hasAttribute: (k: string) => k === 'data-ds-theme-source' && Boolean(opts.dsThemeSource),
+        getAttribute: (k: string) => (k === 'data-ds-theme-source' ? (opts.dsThemeSource ?? null) : null),
+        classList: { contains: () => false },
+      }
+      const bodyEl = {
+        hasAttribute: (k: string) => k === 'data-ds-dark-theme' && darkOnBody,
+        getAttribute: () => null,
+        classList: { contains: () => false },
+      }
+
+      const sandbox = {
+        MutationObserver: FakeMutationObserver,
+        window: {
+          location: { origin: opts.origin ?? 'dsh-app://app' },
+          __ModuleLoader__: {
+            load(entry: any) {
+              loadedModule = entry
+            },
+          },
+          addEventListener() {},
+          removeEventListener() {},
+          getComputedStyle: (el: unknown) => ({
+            colorScheme: '',
+            backgroundColor: el === bodyEl ? (opts.bodyBg ?? 'rgba(0, 0, 0, 0)') : 'rgba(0, 0, 0, 0)',
+            getPropertyValue: () => '',
+          }),
+          matchMedia: () => ({
+            matches: Boolean(opts.osDark),
+            addEventListener() {},
+            removeEventListener() {},
+          }),
+        },
+        document: {
+          documentElement: rootEl,
+          body: bodyEl,
+        },
+        navigator: { language: 'zh-CN' },
+      }
+      vm.runInNewContext(code, sandbox)
+
+      const fakeIframeWindow = {
+        postMessage: (msg: unknown, targetOrigin: string) => {
+          posted.push({ msg, targetOrigin })
+        },
+      }
+      let iframeRefObj: any = null
+      const fakeReact = {
+        createElement: (tag: unknown, props: any, ...children: unknown[]) => ({ tag, props, children }),
+        useRef: (v: unknown) => {
+          const r = { current: v }
+          if (v === null && !iframeRefObj) {
+            iframeRefObj = r
+          }
+          return r
+        },
+        useCallback: (fn: unknown) => fn,
+        useEffect: (fn: () => void) => {
+          effectFn = fn
+        },
+      }
+      const clientPlugin = loadedModule.factory((mod: string) => {
+        if (mod === 'react') return fakeReact
+        throw new Error(`Unexpected client require: ${mod}`)
+      })
+      clientPlugin.apply({
+        effect: (fn: () => void) => fn(),
+        locale: { register() {}, bind: () => (k: string) => k },
+        slots: {
+          inject: (_n: string, cb: () => void) => cb(),
+          register: (spec: unknown, component: unknown) => registeredSlots.push({ spec, component }),
+        },
+      })
+      const mainComp = registeredSlots.find(s => s.spec.name === 'main')!.component
+      const tree = mainComp()
+      const iframeNode = tree.children[0]
+      iframeRefObj.current = { contentWindow: fakeIframeWindow }
+      if (effectFn) (effectFn as () => void)()
+
+      return {
+        src: String(iframeNode.props.src),
+        posted,
+        toggleDark(next: boolean) {
+          darkOnBody = next
+          mutationCb?.()
+        },
+      }
+    }
+
+    // Case 1: DSH set to Light (`data-ds-theme-source="light"`, no `data-ds-dark-theme`),
+    // even while macOS is in Dark Mode (`osDark: true`) and `body` background is transparent `rgba(0, 0, 0, 0)`!
+    const lightInDarkOs = renderStudioIframeSrc({
+      dsThemeSource: 'light',
+      dsDarkAttr: false,
+      bodyBg: 'rgba(0, 0, 0, 0)',
+      osDark: true,
+    })
+    assert.match(lightInDarkOs.src, /[?&]theme=light(&|$)/)
+    assert.match(lightInDarkOs.src, new RegExp(`[?&]v=${plugin.PLUGIN_VERSION.replace(/\./g, '\\.')}(&|$)`))
+
+    // Live toggle in DSH Settings -> Dark (`body[data-ds-dark-theme]`) -> Light
+    lightInDarkOs.toggleDark(true)
+    assert.equal(lightInDarkOs.posted.at(-1)?.msg?.params?.theme, 'dark')
+    lightInDarkOs.toggleDark(false)
+    assert.equal(lightInDarkOs.posted.at(-1)?.msg?.params?.theme, 'light')
+
+    // Case 2: DSH set to System/Dark (`body[data-ds-dark-theme=""]`), even if OS media query says false
+    const darkInDsh = renderStudioIframeSrc({
+      dsThemeSource: 'system',
+      dsDarkAttr: true,
+      osDark: false,
+    })
+    assert.match(darkInDsh.src, /[?&]theme=dark(&|$)/)
+  })
 })
 
 describe('dsh-qoder-video offline Demo Mode', () => {

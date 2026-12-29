@@ -82,6 +82,19 @@ function normalizeThemeMode(value: string | null): ThemeMode {
   return value as ThemeMode
 }
 
+function readInitialUrlWindowTheme(): { mode: ThemeMode; preserveColorMode: boolean } | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = new URLSearchParams(window.location.search).get("theme")
+    if (raw && THEME_MODES.has(raw as ThemeMode)) {
+      return { mode: raw as ThemeMode, preserveColorMode: false }
+    }
+  } catch {
+    // ignore URL parse issues
+  }
+  return null
+}
+
 export function ThemeProvider({
   children,
   colorScheme = "adaptive",
@@ -91,7 +104,9 @@ export function ThemeProvider({
 }) {
   const [storedThemeMode, setStoredThemeMode] = useState<ThemeMode>(() => normalizeThemeMode(null))
   const [colorMode, setColorMode] = useState<ColorMode>(() => readColorMode("auto"))
-  const [windowTheme, setWindowTheme] = useState<{ mode: ThemeMode; preserveColorMode: boolean } | null>(null)
+  const [windowTheme, setWindowTheme] = useState<{ mode: ThemeMode; preserveColorMode: boolean } | null>(
+    readInitialUrlWindowTheme,
+  )
   const [systemTheme, setSystemTheme] = useState(getSystemTheme)
   const themeMode = windowTheme && !windowTheme.preserveColorMode
     ? windowTheme.mode

@@ -9,7 +9,8 @@
  *
  * Embeds the full Qoder Video Studio (`/api/qoder-video/studio?host=dsh`) inside
  * DeepSeek Harness's authenticated same-origin connection fence, syncing DSH
- * Light/Dark theme, display language, and macOS window-drag clearance in real time.
+ * Light/Dark theme (`body[data-ds-dark-theme]` + `html[data-ds-theme-source]`),
+ * display language, and macOS window-drag clearance in real time.
  */
 window.__ModuleLoader__.load({
   id: '@qoder-ai/dsh-qoder-video',
@@ -20,37 +21,81 @@ window.__ModuleLoader__.load({
     const NS = 'qoderVideo'
     const PANEL_ID = 'qoder-video-studio'
     const STUDIO_PATH = '/api/qoder-video/studio'
+    const PLUGIN_VERSION = '0.2.1'
 
     const zh = { navLabel: '视频' }
     const en = { navLabel: 'Video' }
 
+    function parseOpaqueRgbLuminance(bg) {
+      if (!bg || bg === 'transparent') return null
+      const m = String(bg).match(/rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d*(?:\.\d+)?%?))?\s*\)/i)
+      if (!m) return null
+      if (m[4] !== undefined && m[4] !== '') {
+        const rawA = String(m[4])
+        const alpha = rawA.endsWith('%') ? parseFloat(rawA) / 100 : parseFloat(rawA)
+        if (Number.isFinite(alpha) && alpha <= 0.05) return null
+      }
+      return (0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3])) / 255
+    }
+
     function detectHostTheme() {
       if (typeof document !== 'undefined' && document.documentElement) {
         const root = document.documentElement
+        const body = document.body || null
+
+        // 1. Official DeepSeek Harness ThemePresenter DOM contract:
+        //    - `body[data-ds-dark-theme]` is toggled ON iff the active DSH palette is dark
+        //    - `html[data-ds-theme-source]` is published ('light' | 'dark' | 'system') whenever DSH theme is active
+        //    - `html { color-scheme: light | dark }` mirrors the active resolved scheme
+        if (body && typeof body.hasAttribute === 'function' && body.hasAttribute('data-ds-dark-theme')) {
+          return 'dark'
+        }
+        const dsSource = String((typeof root.getAttribute === 'function' && root.getAttribute('data-ds-theme-source')) || '').toLowerCase()
+        if (dsSource) {
+          if (body && typeof body.hasAttribute === 'function') {
+            return 'light'
+          }
+          if (dsSource === 'dark') return 'dark'
+          if (dsSource === 'light') return 'light'
+        }
+        const inlineScheme = String((root.style && root.style.colorScheme) || '').toLowerCase()
+        if (inlineScheme === 'dark') return 'dark'
+        if (inlineScheme === 'light') return 'light'
+
+        // 2. Generic `data-theme` / `data-color-mode` attributes & `.dark` / `.light` classes
         const attr = String(
-          root.getAttribute('data-theme') ||
-          root.getAttribute('data-color-mode') ||
-          (document.body && document.body.getAttribute('data-theme')) ||
+          (typeof root.getAttribute === 'function' && (root.getAttribute('data-theme') || root.getAttribute('data-color-mode'))) ||
+          (body && typeof body.getAttribute === 'function' && body.getAttribute('data-theme')) ||
           '',
         ).toLowerCase()
         if (attr.indexOf('dark') >= 0) return 'dark'
         if (attr.indexOf('light') >= 0) return 'light'
-        if (root.classList.contains('dark') || (document.body && document.body.classList.contains('dark'))) {
+        if ((root.classList && root.classList.contains('dark')) || (body && body.classList && body.classList.contains('dark'))) {
           return 'dark'
         }
-        if (root.classList.contains('light') || (document.body && document.body.classList.contains('light'))) {
+        if ((root.classList && root.classList.contains('light')) || (body && body.classList && body.classList.contains('light'))) {
           return 'light'
         }
-        try {
-          const bg = window.getComputedStyle(document.body || root).backgroundColor || ''
-          const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)
-          if (m) {
-            const lum = (0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3])) / 255
-            if (lum < 0.45) return 'dark'
-            if (lum > 0.55) return 'light'
+
+        // 3. Computed `color-scheme` and non-transparent background luminance fallback
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+          try {
+            const rootStyle = window.getComputedStyle(root)
+            const computedScheme = String((rootStyle && rootStyle.colorScheme) || '').toLowerCase()
+            if (computedScheme === 'dark') return 'dark'
+            if (computedScheme === 'light') return 'light'
+
+            const candidates = body ? [body, root] : [root]
+            for (let i = 0; i < candidates.length; i++) {
+              const lum = parseOpaqueRgbLuminance(window.getComputedStyle(candidates[i]).backgroundColor || '')
+              if (lum !== null) {
+                if (lum < 0.45) return 'dark'
+                if (lum > 0.55) return 'light'
+              }
+            }
+          } catch (_err) {
+            // ignore style probe errors
           }
-        } catch (_err) {
-          // ignore style probe errors
         }
       }
       if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
@@ -113,6 +158,13 @@ window.__ModuleLoader__.load({
         const frame = iframeRef.current
         if (!frame || !frame.contentWindow) return
         const topInset = readLeadingClearancePx()
+        const origin =
+          typeof window !== 'undefined' &&
+          window.location &&
+          window.location.origin &&
+          window.location.origin !== 'null'
+            ? window.location.origin
+            : '*'
         frame.contentWindow.postMessage({
           jsonrpc: '2.0',
           method: 'ui/notifications/host-context-changed',
@@ -123,7 +175,7 @@ window.__ModuleLoader__.load({
             availableDisplayModes: ['fullscreen'],
             safeAreaInsets: { top: topInset, left: 0, bottom: 0, right: 0 },
           },
-        }, window.location.origin)
+        }, origin)
       }, [])
 
       React.useEffect(() => {
@@ -143,12 +195,12 @@ window.__ModuleLoader__.load({
           observer = new MutationObserver(() => pushHostContext())
           observer.observe(document.documentElement, {
             attributes: true,
-            attributeFilter: ['class', 'data-theme', 'data-color-mode', 'lang', 'style'],
+            attributeFilter: ['class', 'data-theme', 'data-color-mode', 'data-ds-theme-source', 'lang', 'style'],
           })
           if (document.body) {
             observer.observe(document.body, {
               attributes: true,
-              attributeFilter: ['class', 'data-theme', 'style'],
+              attributeFilter: ['class', 'data-theme', 'data-ds-dark-theme', 'style'],
             })
           }
         }
@@ -168,7 +220,8 @@ window.__ModuleLoader__.load({
       }, [pushHostContext])
 
       const src = STUDIO_PATH +
-        '?host=dsh&embedded=1&theme=' + encodeURIComponent(initialThemeRef.current) +
+        '?host=dsh&embedded=1&v=' + encodeURIComponent(PLUGIN_VERSION) +
+        '&theme=' + encodeURIComponent(initialThemeRef.current) +
         '&lang=' + encodeURIComponent(initialLangRef.current)
 
       return h('div', {

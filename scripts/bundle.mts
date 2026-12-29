@@ -13,8 +13,23 @@ import { build, type BuildOptions } from 'esbuild'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
+  version?: string
   peerDependencies?: Record<string, string>
   dependencies?: Record<string, string>
+}
+
+// Keep `client.js` PLUGIN_VERSION in lockstep with `package.json` so DSH HMR upgrades
+// always refresh the client module hash and reload the Studio `<iframe>` URL (`&v=...`).
+if (pkg.version) {
+  const clientPath = resolve(root, 'client.js')
+  const clientSrc = readFileSync(clientPath, 'utf8')
+  const syncedClient = clientSrc.replace(
+    /const PLUGIN_VERSION = '[^']*'/,
+    `const PLUGIN_VERSION = '${pkg.version}'`,
+  )
+  if (syncedClient !== clientSrc) {
+    writeFileSync(clientPath, syncedClient, 'utf8')
+  }
 }
 
 const externalPackages = [
